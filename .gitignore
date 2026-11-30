@@ -1,0 +1,21 @@
+# ---- 打包产物（69MB，仓库里不放二进制；要发布就走 Releases）----
+游戏助手.exe
+*.spec
+build/*
+!build/app.manifest
+
+# ---- 运行期数据，属于本机个人数据 ----
+logs/
+macros/
+config.json
+
+# ---- Python 缓存 ----
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# ---- 系统垃圾 ----
+Thumbs.db
+desktop.ini
+.DS_Store

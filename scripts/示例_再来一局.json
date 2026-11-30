@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "name": "示例_再来一局",
+  "window": "Marvel Rivals",
+  "loop": {
+    "mode": "infinite",
+    "count": 1,
+    "interval_ms": 3000
+  },
+  "steps": [
+    {
+      "id": 1,
+      "type": "find_pic",
+      "templates": [
+        "templates/replay_btn.png"
+      ],
+      "roi": null,
+      "threshold": 0.88,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "timeout_ms": 5000,
+      "on_fail": "skip",
+      "retry": 2
+    },
+    {
+      "id": 2,
+      "type": "click",
+      "target": "last_match",
+      "x": 0,
+      "y": 0,
+      "button": "left",
+      "hold_ms": 60,
+      "on_fail": "skip",
+      "retry": 2
+    },
+    {
+      "id": 3,
+      "type": "wait",
+      "mode": "stable",
+      "ms": 1000,
+      "stable_ms": 400,
+      "timeout_ms": 20000,
+      "diff": 8,
+      "on_fail": "skip",
+      "retry": 2
+    },
+    {
+      "id": 4,
+      "type": "wait",
+      "mode": "fixed",
+      "ms": 2000,
+      "on_fail": "skip",
+      "retry": 2
+    }
+  ]
+}
