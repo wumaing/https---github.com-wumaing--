@@ -23,7 +23,7 @@ import time
 from ctypes import wintypes
 
 from modules import config as cfg_module
-from modules import inputs, window
+from modules import inputs, jsonio, window
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -443,8 +443,8 @@ def save_macro(name: str, recorder: Recorder) -> str:
         },
         "events": recorder.events,
     }
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=1)
+    # 原子写：宏是用户的劳动成果，半截 JSON 等于白录
+    jsonio.atomic_write_json(path, data, indent=1)
     return path
 
 

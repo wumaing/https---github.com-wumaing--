@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-游戏助手 · 图形界面（CustomTkinter）v1.5.0
+游戏助手 · 图形界面（CustomTkinter）
 
 页面结构（左侧导航）：
     智能挂机   原来的"自动开局 + 自动放技能"
@@ -51,6 +51,7 @@ from modules import ui_canvas
 from modules.clicker import Clicker
 from modules.engine import GameAutoEngine
 from modules.ui_capture import capture_region, select_client_region
+from modules.version import VERSION_TAG
 
 # ---------------- 配色（沿用深色方案）----------------
 BG = "#0d1117"
@@ -363,7 +364,7 @@ class App(ctk.CTk):
         logo.pack_propagate(False)
 
         ctk.CTkLabel(top, text="游戏助手", font=f(17, "bold"), text_color=TEXT).pack(side="left", padx=(8, 6))
-        ctk.CTkLabel(top, text="v1.5.0", font=f(11), text_color=DIM, fg_color=PANEL2,
+        ctk.CTkLabel(top, text=VERSION_TAG, font=f(11), text_color=DIM, fg_color=PANEL2,
                      corner_radius=9, width=40, height=20).pack(side="left")
 
         # 右侧：热键胶囊（点一下就能改，改成录制式）

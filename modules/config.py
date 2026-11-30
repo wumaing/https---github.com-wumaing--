@@ -11,8 +11,13 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import os
 import sys
+
+from . import jsonio
+
+logger = logging.getLogger(__name__)
 
 # 项目根目录：
 # - 源码运行时 = modules 的上一层；
@@ -164,24 +169,43 @@ def _migrate(cfg: dict) -> dict:
     return cfg
 
 
+def _resolve_config_path(path: str | None = None) -> str:
+    """
+    决定这次读写哪个配置文件，优先级：显式参数 > 环境变量 GAMEAUTO_CONFIG > 默认路径。
+    环境变量是给测试用的：让用例指向临时目录，绝不碰用户真实的 config.json。
+    """
+    if path:
+        return path
+    return os.environ.get("GAMEAUTO_CONFIG") or DEFAULT_CONFIG_PATH
+
+
 def load(path: str | None = None) -> dict:
-    """读取配置；文件不存在时用默认配置新建一份，方便用户直接改。"""
-    path = path or DEFAULT_CONFIG_PATH
+    """
+    读取配置；文件不存在时用默认配置新建一份，方便用户直接改。
+
+    容错：文件坏了（尾逗号、编码错、写到一半）不能崩，也不能丢数据——
+    把坏文件改名成 config.json.bad-时间戳 留档，记一条 warning，本次用默认配置。
+    """
+    path = _resolve_config_path(path)
     if not os.path.exists(path):
         cfg = copy.deepcopy(DEFAULT_CONFIG)
         save(cfg, path)
         return cfg
-    with open(path, "r", encoding="utf-8") as f:
-        user_cfg = json.load(f)
+
+    user_cfg, error = jsonio.read_json(path)
+    if error is not None or not isinstance(user_cfg, dict):
+        reason = error if error is not None else "顶层不是 JSON 对象"
+        bad_path = jsonio.backup_bad_file(path)
+        logger.warning("配置文件读取失败（%s）：%s；已备份为 %s，本次使用默认配置",
+                       reason, path, bad_path or "（备份失败）")
+        return copy.deepcopy(DEFAULT_CONFIG)
     return _migrate(_deep_merge(DEFAULT_CONFIG, user_cfg))
 
 
 def save(cfg: dict, path: str | None = None) -> None:
-    """写回配置文件（保留中文，缩进 2 空格）。"""
-    path = path or DEFAULT_CONFIG_PATH
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, ensure_ascii=False, indent=2)
+    """写回配置文件（保留中文，缩进 2 空格）。原子写：不会留下半截 JSON。"""
+    path = _resolve_config_path(path)
+    jsonio.atomic_write_json(path, cfg, indent=2)
 
 
 def resolve_path(p: str) -> str:

@@ -162,10 +162,13 @@ def imread_unicode(path: str) -> np.ndarray | None:
 
 
 def imwrite_unicode(path: str, image: np.ndarray) -> bool:
-    """保存图片，兼容中文/空格路径。"""
+    """保存图片，兼容中文/空格路径。扩展名不认识时返回 False 而不是抛异常。"""
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     ext = os.path.splitext(path)[1] or ".png"
-    ok, buffer = cv2.imencode(ext, image)
+    try:
+        ok, buffer = cv2.imencode(ext, image)
+    except cv2.error:
+        return False
     if not ok:
         return False
     buffer.tofile(path)

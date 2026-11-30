@@ -36,7 +36,9 @@ import time
 from dataclasses import dataclass, field
 
 from . import config as cfg_module
-from . import inputs, vision, window
+from . import inputs, jsonio, vision, window
+
+logger = logging.getLogger(__name__)
 
 STEP_TYPES = {
     "find_pic": "找图",
@@ -590,18 +592,17 @@ def save_script(script: dict, path: str | None = None) -> str:
         safe = "".join(ch for ch in str(script.get("name") or "脚本")
                        if ch not in '\\/:*?"<>|').strip() or "脚本"
         path = os.path.join(folder, f"{safe}.json")
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    with open(path, "w", encoding="utf-8") as handle:
-        json.dump(script, handle, ensure_ascii=False, indent=2)
+    # 原子写：写到一半被杀进程也不会留下半截 JSON（旧文件留一份 .bak）
+    jsonio.atomic_write_json(path, script, indent=2)
     return path
 
 
 def load_script(path: str) -> dict | None:
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            return json.load(handle)
-    except Exception:
+    data, error = jsonio.read_json(path)
+    if error is not None:
+        logger.warning("脚本读取失败（%s）：%s", path, error)
         return None
+    return data
 
 
 def delete_script(path: str) -> bool:
