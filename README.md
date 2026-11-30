@@ -52,9 +52,30 @@ python -m PyInstaller --noconfirm --onefile --noconsole --name "游戏助手" ^
 
 打包前先关掉正在运行的 `游戏助手.exe`，否则会报 `PermissionError`。也可以直接双击 `打包.bat`。
 
+## 测试
+
+```bat
+pip install -r requirements-dev.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+python -m pytest tests/ -q
+```
+
+覆盖率（`vision` / `config` 是硬门禁，低于 80% 直接失败）：
+
+```bat
+python -m pytest tests/ --cov=modules.vision --cov=modules.config --cov-branch --cov-fail-under=80
+```
+
+几条写测试时踩过的坑，改测试前先看一眼：
+
+- **别拿纯色图当模板**：`TM_CCOEFF_NORMED` 在零方差下会退化，分数是随机的 0.4~0.6。合成测试图要带渐变或纹理。
+- **别真发键鼠**：`tests/conftest.py` 的 `fake_inputs` 会把 `modules.inputs` 的发送函数全换成记录器，测试顺便断言"打了什么"。
+- **别碰项目根的 `config.json`**：`tmp_config` 会把 `GAMEAUTO_CONFIG` 指到临时目录。
+- `logs/_test_*.py` 是历史自检脚本，**永远 exit 0**，不算测试资产，CI 只认 `tests/`。
+
 ## 文档
 
 - [使用说明.md](使用说明.md) —— 完整使用手册（含每个版本的变化）
+- [v1.6_整改进度.md](v1.6_整改进度.md) —— 工程化整改做到哪了、验收数据、还剩什么
 - [v1.6_方案_通用可视化.md](v1.6_方案_通用可视化.md) —— 通用 + 可视化的整体设计与排期
 - [v1.5.0_交付说明.md](v1.5.0_交付说明.md) —— v1.5.0 改了什么
 - [设计方案_宏与图色.md](设计方案_宏与图色.md) —— 宏与图色脚本的技术设计
@@ -80,7 +101,9 @@ game_auto/
 │   └── config.py          # 配置读写
 ├── templates/             # 找图模板
 ├── scripts/               # 图色脚本
-└── build/app.manifest     # DPI 感知清单（打包用）
+├── tests/                 # 单元/集成测试（pytest）
+├── build/app.manifest     # DPI 感知清单（打包用）
+└── .github/workflows/     # CI：推上去自动跑测试 + 覆盖率门禁
 ```
 
 ## 注意
