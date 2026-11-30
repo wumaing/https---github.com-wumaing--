@@ -248,7 +248,8 @@ class Recorder(threading.Thread):
 # ---------------------------------------------------------------------------
 class Player(threading.Thread):
     def __init__(self, macro: dict, speed: float = 1.0, repeat: int = 0,
-                 round_wait_ms: int = 0, log=None, on_round=None):
+                 round_wait_ms: int = 0, log=None, on_round=None,
+                 on_window_lost: str = "pause"):
         super().__init__(daemon=True, name="MacroPlayer")
         self.macro = macro
         self.speed = max(0.06, min(15.0, float(speed or 1.0)))
@@ -256,6 +257,8 @@ class Player(threading.Thread):
         self.round_wait = max(0, int(round_wait_ms or 0)) / 1000.0
         self.log = log
         self.on_round = on_round
+        # 目标窗口跑到后台时：pause = 原地等，continue = 照打
+        self.on_window_lost = "continue" if str(on_window_lost).lower() == "continue" else "pause"
         self._stop = threading.Event()
         self._pause = threading.Event()
         self.rounds_done = 0
@@ -351,6 +354,8 @@ class Player(threading.Thread):
                 for event in events:
                     if not self._wait_until(base + (event.get("t", 0) / 1000.0) / self.speed):
                         return
+                    if not self._wait_foreground(hwnd):
+                        return
                     self._dispatch(event, hwnd, scale, ox, oy)
                     self.events_done += 1
 
@@ -372,6 +377,33 @@ class Player(threading.Thread):
             if self.log:
                 self.log.info("回放结束：「%s」完成 %d 轮、%d 个动作",
                               name, self.rounds_done, self.events_done)
+
+    def _wait_foreground(self, hwnd) -> bool:
+        """
+        回放前的守卫：目标窗口不在前台时，一个键、一次点击都不注入。
+
+        为什么必须有：宏回放是无差别注入（SendInput/PostMessage 打的是当前焦点），
+        用户 alt+tab 去看攻略的瞬间，宏还在按 F 和左键，那些键就全落在别的窗口上
+        —— 轻则乱输入，重则在浏览器/聊天框里点出操作。
+
+        on_window_lost = pause（默认）：原地等，切回来自动继续。
+        on_window_lost = continue：用户明确要求"就算切走也照打"，放行。
+
+        返回 False 表示等待期间被叫停，调用方应直接收工。
+        """
+        if not hwnd or self.on_window_lost == "continue":
+            return True
+        if window.is_foreground(hwnd):
+            return True
+        if self.log:
+            self.log.warning("目标窗口不在前台，回放已暂停（切回去会自动继续；急停键随时可用）")
+        while not self._stop.is_set():
+            if window.is_foreground(hwnd):
+                if self.log:
+                    self.log.info("目标窗口回到前台，继续回放")
+                return True
+            time.sleep(0.1)
+        return False
 
     def _dispatch(self, event: dict, hwnd, scale: float, ox: int, oy: int) -> None:
         kind = event.get("type")
@@ -395,17 +427,23 @@ class Player(threading.Thread):
 # 存取
 # ---------------------------------------------------------------------------
 def macro_dir() -> str:
-    path = cfg_module.resolve_path("macros")
+    """宏目录：优先用设置里的 settings.macro_dir，没配就用项目下的 macros/。"""
+    try:
+        custom = str(cfg_module.load().get("settings", {}).get("macro_dir") or "").strip()
+    except Exception:
+        custom = ""
+    path = cfg_module.resolve_path(custom or "macros")
     os.makedirs(path, exist_ok=True)
     return path
 
 
 def list_macros() -> list[dict]:
+    folder = macro_dir()
     items = []
-    for name in sorted(os.listdir(macro_dir())):
+    for name in sorted(os.listdir(folder)):
         if not name.lower().endswith(".json"):
             continue
-        path = os.path.join(macro_dir(), name)
+        path = os.path.join(folder, name)
         try:
             with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)

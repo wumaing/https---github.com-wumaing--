@@ -112,3 +112,29 @@ def test_key_name_known():
 
 def test_key_name_unknown_format():
     assert macro_module.key_name(0xFE, 0) == "vkfe"
+
+
+# ---------------------------------------------------------------------------
+# macro_dir：设置里的目录要真的生效
+# ---------------------------------------------------------------------------
+def test_macro_dir_defaults_to_macros(monkeypatch):
+    monkeypatch.setattr(macro_module.cfg_module, "load", lambda: {"settings": {}})
+    monkeypatch.setattr(macro_module.cfg_module, "resolve_path", lambda p: p)
+    assert macro_module.macro_dir() == "macros"
+
+
+def test_macro_dir_follows_config(tmp_path, monkeypatch):
+    custom = str(tmp_path / "我的宏")
+    monkeypatch.setattr(macro_module.cfg_module, "load",
+                        lambda: {"settings": {"macro_dir": custom}})
+    monkeypatch.setattr(macro_module.cfg_module, "resolve_path", lambda p: p)
+    folder = macro_module.macro_dir()
+    assert folder == custom
+    assert tmp_path.joinpath("我的宏").is_dir()
+
+
+def test_macro_dir_survives_broken_config(monkeypatch):
+    monkeypatch.setattr(macro_module.cfg_module, "load",
+                        lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+    monkeypatch.setattr(macro_module.cfg_module, "resolve_path", lambda p: p)
+    assert macro_module.macro_dir() == "macros"

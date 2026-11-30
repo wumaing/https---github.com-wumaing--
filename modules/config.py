@@ -112,14 +112,8 @@ DEFAULT_CONFIG = {
         "round_wait_ms": 0,
         # 回放速度倍率（0.06 ~ 15），只缩放间隔，不缩放按压时长
         "speed": 1.0,
-        # 回放时目标窗口不在前台怎么办：pause / continue
+        # 回放时目标窗口不在前台怎么办：pause（默认，原地等） / continue（照打）
         "on_window_lost": "pause",
-        # 运行时隐藏主窗口（P2 用，先占位）
-        "hide_on_run": False,
-        # 关闭窗口时最小化到托盘（P2 用，先占位）
-        "close_to_tray": False,
-        # 开机自启（P2 用，先占位）
-        "auto_start": False,
     },
     "hotkeys": {
         # 各功能的全局热键，填 keyboard 库支持的写法：f9 / ctrl+shift+q 等

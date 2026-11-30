@@ -1377,6 +1377,7 @@ class App(ctk.CTk):
             round_wait_ms=int(settings.get("round_wait_ms", 0)),
             log=logging.getLogger("app"),
             on_round=lambda n: self.ui_events.put(("macro_round", n)),
+            on_window_lost=str(settings.get("on_window_lost", "pause")),
         )
         self.selected_macro = item
         self.player.start()
@@ -2905,8 +2906,17 @@ class App(ctk.CTk):
     # ==================================================================
     # 全停
     # ==================================================================
-    def _emergency_stop(self):
-        self._log("触发一键急停：停止所有功能并释放按键")
+    def _stop_all_backend(self) -> bool:
+        """
+        只做"停"这个动作，一个 Tk 控件都不碰。
+
+        拆出来是为了两处复用：
+          - 急停（可能从热键线程来）
+          - 关闭窗口（_on_close）
+        界面收尾交给调用方，因为那必须在主线程做。
+
+        返回值：True 表示当场停掉了一次正在进行的录制，调用方要做收尾。
+        """
         try:
             self.stop_event.set()
             self.pause_event.clear()
@@ -2916,11 +2926,18 @@ class App(ctk.CTk):
             self.clicker.stop()
         if self.player and self.player.is_alive():
             self.player.stop()
+        stopped_recording = False
         if self.recorder and self.recorder.is_alive():
             self.recorder.stop()
-            self._finish_record()
+            stopped_recording = True
         if self.runner and self.runner.is_alive():
             self.runner.stop()
+        return stopped_recording
+
+    def _emergency_stop(self):
+        self._log("触发一键急停：停止所有功能并释放按键")
+        if self._stop_all_backend():
+            self._finish_record()
         try:
             inputs.release_all()
         except Exception:
@@ -2955,6 +2972,8 @@ class App(ctk.CTk):
                 elif kind == "toggle_clicker":
                     if time.time() >= getattr(self, "_ck_guard_until", 0):
                         self._toggle_clicker("mouse")
+                elif kind == "hotkey":
+                    self._dispatch_hotkey(event[1])
         except queue.Empty:
             pass
 
@@ -3040,14 +3059,14 @@ class App(ctk.CTk):
 
         hotkeys = self.cfg.get("hotkeys", {})
         bindings = [
-            ("clicker_toggle", self._toggle_clicker, "连点启停"),
-            ("macro_record", self._toggle_record_hotkey, "宏录制"),
-            ("macro_play", self._toggle_play_macro, "宏回放"),
-            ("pause_resume", self._toggle_pause, "挂机暂停/继续"),
-            ("emergency_stop", self._emergency_stop, "一键急停"),
+            ("clicker_toggle", "连点启停"),
+            ("macro_record", "宏录制"),
+            ("macro_play", "宏回放"),
+            ("pause_resume", "挂机暂停/继续"),
+            ("emergency_stop", "一键急停"),
         ]
         ok, failed = [], []
-        for key, func, label in bindings:
+        for key, label in bindings:
             combo = str(hotkeys.get(key, "")).strip()
             if not combo:
                 continue
@@ -3055,7 +3074,8 @@ class App(ctk.CTk):
                 ok.append(f"鼠标左键 {label}（钩子）")
                 continue
             try:
-                keyboard.add_hotkey(combo, lambda fn=func: self.after(0, fn))
+                # 钩子线程里绝对不能碰 Tk：只往队列塞事件，由主线程 _poll 派发
+                keyboard.add_hotkey(combo, lambda k=key: self.ui_events.put(("hotkey", k)))
                 ok.append(f"{_hk_pretty(combo)} {label}")
             except Exception as exc:
                 failed.append(f"{combo}({exc})")
@@ -3091,9 +3111,63 @@ class App(ctk.CTk):
         # 热键回调里要先把录制按钮状态和实际线程对齐
         self._toggle_record()
 
+    # ------------------------------------------------------------------
+    # 热键派发（一律在主线程执行）
+    # ------------------------------------------------------------------
+    def _dispatch_hotkey(self, key: str):
+        """把队列里的热键事件落到具体动作。keyboard 钩子线程只负责塞队列。"""
+        if key == "clicker_toggle":
+            self._toggle_clicker("hotkey")
+        elif key == "macro_record":
+            self._toggle_record_hotkey()
+        elif key == "macro_play":
+            self._toggle_play_macro()
+        elif key == "pause_resume":
+            self._toggle_pause()
+        elif key == "emergency_stop":
+            self._emergency_stop()
+            self._log("热键触发一键急停")
+
+    # ------------------------------------------------------------------
+    # 关闭窗口时的收尾
+    # ------------------------------------------------------------------
+    def _on_close(self):
+        """
+        关窗口前必须做的事：停线程、松开鼠标键盘。
+
+        不做的话，宏回放到一半点关闭，被按下没抬起的键会一直卡在系统里，
+        只能靠物理拔键盘或者再按一次才能解开。
+        """
+        self._log("正在关闭：停止所有任务并释放按键")
+        try:
+            self._stop_all_backend()
+        except Exception:
+            pass
+        try:
+            import keyboard
+            keyboard.unhook_all_hotkeys()
+        except Exception:
+            pass
+        if self.mouse_hotkey:
+            try:
+                self.mouse_hotkey.stop()
+            except Exception:
+                pass
+            self.mouse_hotkey = None
+        try:
+            inputs.release_all()
+        except Exception:
+            pass
+        try:
+            self.destroy()
+        except Exception:
+            pass
+
 
 def main():
     app = App()
+    # 点右上角 × 时走收尾流程（停线程、松按键），而不是直接销毁窗口
+    app.protocol("WM_DELETE_WINDOW", app._on_close)
     app.mainloop()
 
 
