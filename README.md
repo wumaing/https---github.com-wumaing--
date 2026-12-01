@@ -77,6 +77,7 @@ python -m pytest tests/ --cov=modules.vision --cov=modules.config --cov-branch -
 ## 文档
 
 - [使用说明.md](docs/使用说明.md) —— 完整使用手册（含每个版本的变化）
+- [v1.6.2_改造说明.md](docs/v1.6.2_改造说明.md) —— 步骤拖动排序的实现、坑清单、验证方式（AI 查询入口）
 - [v1.6_整改进度.md](docs/v1.6_整改进度.md) —— 工程化整改做到哪了、验收数据、还剩什么
 - [v1.6_方案_通用可视化.md](docs/v1.6_方案_通用可视化.md) —— 通用 + 可视化的整体设计与排期
 - [v1.5.0_交付说明.md](docs/v1.5.0_交付说明.md) —— v1.5.0 改了什么
