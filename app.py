@@ -36,7 +36,7 @@ except Exception:
 
 import customtkinter as ctk
 from PIL import Image
-from tkinter import filedialog
+from tkinter import Toplevel, filedialog
 
 try:
     import keyboard          # 全局热键与热键录制都靠它
@@ -276,12 +276,17 @@ class App(ctk.CTk):
         self.script_paths: dict[str, str] = {}
         self.selected_step = -1
         self.step_rows: list[dict] = []
-        # 步骤列表长按拖动排序（v1.6.2）
-        self._drag_after_id = None
+        # 步骤列表拖动排序（v1.6.4：按下 + 移动 4px 即拖，不再长按等待）
         self._drag_src = -1
         self._drag_active = False
-        self._drag_start = (0, 0)
+        self._press_pos = (0, 0)
+        self._drag_offset = (0, 0)
         self._drop_index = 0
+        self._drag_ghost = None        # 跟随鼠标的半透明浮层（Toplevel）
+        self._drag_placeholder = None  # 盖住原行的"空位"块
+        self._drag_line = None         # 浮动的插入线（压在浮层上面，保证看得见）
+        self._auto_scroll_id = None    # 自动滚动的 after 句柄
+        self._auto_scroll_dir = 0
         self.form_widgets: dict = {}
         self.form_spec: dict = {}
         self.form_maps: dict = {}
@@ -1582,7 +1587,7 @@ class App(ctk.CTk):
 
         left = self._card(body)
         left.pack(side="left", fill="both", expand=True, padx=(0, 12))
-        head = self._card_header(left, "步骤", "点一行选中；上移/下移调整顺序")
+        head = self._card_header(left, "步骤", "点一行选中；按住上下拖可排序；也可用 ↑ ↓ 微调")
         self.script_name_entry = self._entry(head, "新脚本", 150)
         self.script_name_entry.pack(side="right", padx=(6, 0))
         ctk.CTkLabel(head, text="脚本名", font=f(10), text_color=DIM).pack(side="right")
@@ -2018,37 +2023,44 @@ class App(ctk.CTk):
             widget.bind("<Enter>", lambda _e, it=item: self._on_step_enter(it))
             widget.bind("<Leave>", lambda _e, it=item: self._on_step_leave(it))
 
-    # ---- 步骤列表：长按拖动排序（v1.6.2）----
-    # 单击 = 选中并在右侧显示参数；按住 320ms = 进入拖动，出现插入指示线，松手落位。
-    LONG_PRESS_MS = 320
-    DRAG_CANCEL_PX = 8
+    # ---- 步骤列表：拖动排序（v1.6.4：按住即拖、随意插入）----
+    # 按下不动 = 单击选中；按下后位移超过 4px = 立刻开始拖动，不再长按等待。
+    DRAG_START_PX = 4        # 位移超过这个值就认定"想拖"，防手抖
+    DRAG_EDGE_PX = 42        # 指针离列表上下边缘这么近就开始自动滚动
+    AUTO_SCROLL_MS = 40
 
     def _on_step_press(self, event, index: int):
-        # 先即时选中，单击体验和原来一致；长按不打断选中，只是从这一行开始拖
-        self._select_step(index)
-        self._cancel_drag_timer()
+        # 按下先不选中：等松手确认没移动再选。
+        # 拖动过程中右侧参数面板不跟着跳，也不会把没提交的编辑写到别的步骤上（v1.6.4 需求 7）。
         self._drag_src = index
         self._drag_active = False
-        self._drag_start = (event.x_root, event.y_root)
-        self._drag_after_id = self.after(self.LONG_PRESS_MS,
-                                         lambda i=index: self._begin_drag(i))
+        self._press_pos = (event.x_root, event.y_root)
 
     def _on_step_motion(self, event):
         if self._drag_src < 0:
             return
         if not self._drag_active:
-            # 没等到长按就动鼠标，按普通点击处理，别让轻微抖动变成拖动
-            dx = abs(event.x_root - self._drag_start[0])
-            dy = abs(event.y_root - self._drag_start[1])
-            if dx > self.DRAG_CANCEL_PX or dy > self.DRAG_CANCEL_PX:
-                self._cancel_drag_timer()
-            return
+            dx = abs(event.x_root - self._press_pos[0])
+            dy = abs(event.y_root - self._press_pos[1])
+            if max(dx, dy) <= self.DRAG_START_PX:
+                return
+            self._begin_drag(self._drag_src)
+            if not self._drag_active:
+                return
+        self._move_ghost(event.x_root, event.y_root)
         self._update_drop_index(event.y_root)
+        self._update_auto_scroll(event.y_root)
 
     def _on_step_release(self, event):
+        src = self._drag_src
         if self._drag_active:
-            self._update_drop_index(event.y_root)
-            self._apply_drop()
+            if self._pointer_in_list(event.x_root, event.y_root):
+                self._update_drop_index(event.y_root)
+                self._apply_drop()
+            else:
+                self._log("拖到列表外了，本次拖动取消，顺序不变")
+        elif src >= 0:
+            self._select_step(src)      # 没移动 → 仍然是一次单击选中
         self._cleanup_drag()
         self._drag_src = -1
 
@@ -2062,21 +2074,215 @@ class App(ctk.CTk):
             return
         self._restore_step_color(item)
 
+    # ---- 浮层 / 空位 / 自动滚动 ----
+
     def _begin_drag(self, index: int):
-        self._drag_after_id = None
-        if not (0 <= index < len(self.step_rows)) or index != self._drag_src:
+        if not (0 <= index < len(self.step_rows)):
             return
+        item = self.step_rows[index]
+        frame = item["frame"]
         self._drag_active = True
         self._drop_index = index
+        # 记下指针在行内的相对位置，浮层才会"从手指底下"跟出来，而不是跳到左上角
+        self._drag_offset = (self._press_pos[0] - frame.winfo_rootx(),
+                             self._press_pos[1] - frame.winfo_rooty())
+        self._make_ghost(item, max(120, frame.winfo_width()), max(30, frame.winfo_height()))
+        self._make_placeholder(item)
+        self._move_ghost(*self._press_pos)
         self._mark_drop_target(index)
-        self._log(f"拖动第 {index + 1} 步：移到目标位置后松手")
+        self._log(f"正在拖动第 {index + 1} 步：挪到高亮线处松手")
+
+    def _make_ghost(self, item: dict, width: int, height: int):
+        """半透明浮层：把这一行的序号 / 类型 / 摘要复制一份跟着鼠标走。
+
+        Tk 的普通控件做不了半透明，这里用一个 overrideredirect 的 Toplevel 加 -alpha
+        模拟；不复制右边的三个按钮——拖动时用不到，复制了反而容易点错。
+        """
+        try:
+            ghost = ctk.CTkToplevel(self)
+            ghost.withdraw()
+            ghost.overrideredirect(True)
+            try:
+                ghost.attributes("-topmost", True)
+                ghost.attributes("-alpha", 0.88)
+            except Exception:
+                pass
+            ghost.configure(fg_color=CARD)
+            inner = ctk.CTkFrame(ghost, fg_color=CARD, corner_radius=9,
+                                 border_width=1, border_color=ACCENT)
+            inner.pack(fill="both", expand=True)
+            ctk.CTkLabel(inner, text=item["num"].cget("text"), font=f(11, "bold"),
+                         text_color=DIM, width=28).pack(side="left", padx=(10, 4))
+            badge = item["badge"]
+            ctk.CTkLabel(inner, text=badge.cget("text"), font=f(10, "bold"),
+                         text_color=badge.cget("text_color"), fg_color=badge.cget("fg_color"),
+                         corner_radius=5, width=52, height=20).pack(side="left", padx=(0, 8))
+            ctk.CTkLabel(inner, text=item["summary"].cget("text"), font=f(11),
+                         text_color="#c6d3e6", anchor="w").pack(side="left", fill="x",
+                                                               expand=True, padx=(0, 10))
+            ghost.geometry(f"{width}x{height}+{self._press_pos[0]}+{self._press_pos[1]}")
+            ghost.deiconify()
+            self._drag_ghost = ghost
+        except Exception as exc:
+            # 浮层只是视觉提示，建不出来也照样能拖
+            self._drag_ghost = None
+            self._log(f"拖动浮层创建失败（不影响排序）：{exc}")
+
+    def _move_ghost(self, pointer_x: int, pointer_y: int):
+        ghost = self._drag_ghost
+        if ghost is None:
+            return
+        try:
+            ghost.geometry(f"+{int(pointer_x - self._drag_offset[0])}"
+                           f"+{int(pointer_y - self._drag_offset[1])}")
+        except Exception:
+            pass
+
+    def _make_placeholder(self, item: dict):
+        """原位置留空：盖一块和列表底色一致的板子。
+
+        行本身不挪、不 pack_forget —— 滚动容器里重排布局会丢 pack 参数（v1.6.2 踩过）。
+        """
+        try:
+            holder = ctk.CTkFrame(item["frame"], fg_color=PANEL2, corner_radius=9,
+                                  border_width=1, border_color="#141b25")
+            holder.place(relx=0, rely=0, relwidth=1, relheight=1)
+            # 插入线是行的子控件，别被空位板挡住（插到自己原位时还要看得见）
+            for key in ("top_line", "bottom_line"):
+                line = item.get(key)
+                if line is not None:
+                    line.lift()
+            self._drag_placeholder = holder
+        except Exception:
+            self._drag_placeholder = None
+
+    def _destroy_ghost(self):
+        ghost, self._drag_ghost = self._drag_ghost, None
+        if ghost is None:
+            return
+        try:
+            ghost.destroy()
+        except Exception:
+            pass
+
+    def _ensure_drag_line(self):
+        """独立的插入线窗口：浮层会盖住目标行，行内的线看不见，所以再来一条压在最上面。"""
+        if self._drag_line is not None:
+            return
+        try:
+            line = Toplevel(self)
+            line.withdraw()
+            line.overrideredirect(True)
+            line.configure(bg=ACCENT)
+            try:
+                line.attributes("-topmost", True)
+            except Exception:
+                pass
+            self._drag_line = line
+        except Exception:
+            self._drag_line = None
+
+    def _update_drag_line(self, at: int):
+        self._ensure_drag_line()
+        line = self._drag_line
+        if line is None or not self.step_rows:
+            return
+        rows = self.step_rows
+        try:
+            left = self.step_list.winfo_rootx()
+            top = self.step_list.winfo_rooty()
+            width = max(40, self.step_list.winfo_width())
+            bottom = top + self.step_list.winfo_height()
+            if at >= len(rows):
+                frame = rows[-1]["frame"]
+                y = frame.winfo_rooty() + frame.winfo_height() - 2
+            else:
+                y = rows[max(0, at)]["frame"].winfo_rooty() - 1
+            y = max(top, min(y, bottom - 3))
+            line.geometry(f"{width}x3+{left}+{y}")
+            line.deiconify()
+            line.lift()          # 比浮层晚建、再 lift 一次，保证不被浮层挡住
+        except Exception:
+            pass
+
+    def _destroy_drag_line(self):
+        line, self._drag_line = self._drag_line, None
+        if line is None:
+            return
+        try:
+            line.destroy()
+        except Exception:
+            pass
+
+    def _destroy_placeholder(self):
+        holder, self._drag_placeholder = self._drag_placeholder, None
+        if holder is None:
+            return
+        try:
+            if holder.winfo_exists():
+                holder.destroy()
+        except Exception:
+            pass
+
+    def _pointer_in_list(self, x: int, y: int) -> bool:
+        """松手时指针还在列表范围内吗？在外面就取消，不改顺序。"""
+        try:
+            left = self.step_list.winfo_rootx()
+            top = self.step_list.winfo_rooty()
+            width, height = self.step_list.winfo_width(), self.step_list.winfo_height()
+        except Exception:
+            return True
+        return (top - 6 <= y <= top + height + 6) and (left - 80 <= x <= left + width + 80)
+
+    def _update_auto_scroll(self, pointer_y: int):
+        try:
+            top = self.step_list.winfo_rooty()
+            bottom = top + self.step_list.winfo_height()
+        except Exception:
+            return
+        direction = 0
+        if pointer_y < top + self.DRAG_EDGE_PX:
+            direction = -1
+        elif pointer_y > bottom - self.DRAG_EDGE_PX:
+            direction = 1
+        if direction == self._auto_scroll_dir:
+            return
+        self._auto_scroll_dir = direction
+        if direction and self._auto_scroll_id is None:
+            self._auto_scroll_tick()
+
+    def _auto_scroll_tick(self):
+        self._auto_scroll_id = None
+        if not self._drag_active or not self._auto_scroll_dir:
+            return
+        canvas = getattr(self.step_list, "_parent_canvas", None)
+        if canvas is not None:
+            try:
+                before = canvas.yview()
+                canvas.yview_scroll(self._auto_scroll_dir, "units")
+                if canvas.yview() != before:
+                    # 滚动后每行的屏幕坐标变了，插入位置要立刻重算，否则线会停住
+                    self._update_drop_index(self.winfo_pointery())
+            except Exception:
+                pass
+        if self._drag_active and self._auto_scroll_dir:
+            self._auto_scroll_id = self.after(self.AUTO_SCROLL_MS, self._auto_scroll_tick)
+
+    def _stop_auto_scroll(self):
+        self._auto_scroll_dir = 0
+        if self._auto_scroll_id is not None:
+            try:
+                self.after_cancel(self._auto_scroll_id)
+            except Exception:
+                pass
+            self._auto_scroll_id = None
 
     def _mark_drop_target(self, at: int):
         """点亮插入位置。
 
-        每行内部预留了行顶 / 行底两条 2px 的透明线，这里只改颜色，不插控件也不重排，
+        每行内部预留了行顶 / 行底两条线，这里只改颜色，不插控件也不重排，
         所以不会受滚动容器布局的影响：插到某行之前就点亮那一行的顶线，插到末尾就
-        点亮最后一行的底线。同时把被拖的行压暗描边，和普通选中区分开。
+        点亮最后一行的底线。被拖的那一行由空位板盖住，这里不再额外压暗。
         """
         rows = self.step_rows
         if not rows:
@@ -2086,10 +2292,7 @@ class App(ctk.CTk):
             # 不再重绘底色，之前画的青色会残留在画布上，出现"幽灵线"。
             item["top_line"].configure(fg_color=CARD)
             item["bottom_line"].configure(fg_color=CARD)
-            if i == self._drag_src:
-                # 被拖的行压暗描边即可，亮青色只留给插入线，否则两种标记会看混
-                item["frame"].configure(fg_color="#0f1620", border_width=1, border_color="#5a7186")
-            elif i == self.selected_step:
+            if i == self.selected_step:
                 item["frame"].configure(fg_color=CARD, border_width=1, border_color="#2a5a4f")
             else:
                 item["frame"].configure(fg_color=CARD, border_width=1, border_color="#1c2634")
@@ -2097,6 +2300,7 @@ class App(ctk.CTk):
             rows[-1]["bottom_line"].configure(fg_color=ACCENT)
         else:
             rows[max(0, at)]["top_line"].configure(fg_color=ACCENT)
+        self._update_drag_line(at)
 
     def _clear_drop_mark(self):
         for item in getattr(self, "step_rows", []):
@@ -2156,20 +2360,18 @@ class App(ctk.CTk):
         self._log(msg)
 
     def _cleanup_drag(self):
-        self._cancel_drag_timer()
+        self._stop_auto_scroll()
+        self._destroy_drag_line()
+        self._destroy_ghost()
+        self._destroy_placeholder()
         self._clear_drop_mark()
         self._drag_active = False
         for item in getattr(self, "step_rows", []):
-            item["frame"].configure(border_width=1)
-        self._highlight_step(self.selected_step)
-
-    def _cancel_drag_timer(self):
-        if self._drag_after_id is not None:
             try:
-                self.after_cancel(self._drag_after_id)
+                item["frame"].configure(border_width=1)
             except Exception:
                 pass
-            self._drag_after_id = None
+        self._highlight_step(self.selected_step)
 
     def _remap_jump_targets(self, before: list, after: list) -> int:
         """步骤顺序/数量变了之后，把 if 的 goto、goto 的 target、分支的步号换算成新序号。
