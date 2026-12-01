@@ -33,8 +33,21 @@ def _all_py_sources() -> dict[str, str]:
 # 线程安全
 # ---------------------------------------------------------------------------
 def test_hotkey_callback_does_not_touch_tk():
-    """keyboard 的钩子跑在自己的线程里，回调里调 self.after 会让界面卡死。"""
-    assert "self.after(0, fn)" not in APP
+    """keyboard 的钩子跑在自己的线程里，回调里调 self.after 会让界面卡死。
+
+    不做固定串匹配（self.after(0, fn) 改成 self._fn 就漏报），改为结构级检查：
+    所有 keyboard.add_hotkey 注册行的回调里只允许往 ui_events 队列塞事件，
+    不允许出现 self.after / Tk 控件调用。
+    """
+    import re
+    lines = [ln for ln in APP.splitlines()
+             if "keyboard.add_hotkey(" in ln and "unhook" not in ln]
+    assert lines, "没找到热键注册代码"
+    for ln in lines:
+        assert "self.after" not in ln, f"热键回调里直接碰 Tk：{ln.strip()}"
+        # 回调必须是 lambda ...: self.ui_events.put(...) 形式
+        assert re.search(r"lambda[^:]*:\s*self\.ui_events\.put\(", ln), \
+            f"热键回调没有走 ui_events 队列：{ln.strip()}"
 
 
 def test_hotkey_callback_goes_through_queue():

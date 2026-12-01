@@ -1,0 +1,117 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "game_auto config.json",
+  "type": "object",
+  "properties": {
+    "window": {
+      "type": "object",
+      "properties": {
+        "title_keyword": {"type": "string"},
+        "mode": {"type": "string", "enum": ["auto", "windowed", "borderless", "fullscreen"]},
+        "auto_activate": {"type": "boolean"},
+        "activate_check_interval": {"type": "number", "minimum": 0.1, "maximum": 60}
+      }
+    },
+    "entry": {
+      "type": "object",
+      "properties": {
+        "templates": {"type": "array", "items": {"type": "string"}},
+        "threshold": {"type": "number", "minimum": 0, "maximum": 1},
+        "scales": {"type": "array", "items": {"type": "number", "exclusiveMinimum": 0, "maximum": 5}},
+        "check_interval": {"type": "number", "minimum": 0.05, "maximum": 60},
+        "click_cooldown": {"type": "number", "minimum": 0, "maximum": 600},
+        "click_jitter_px": {"type": "integer", "minimum": 0, "maximum": 200},
+        "search_region": {
+          "oneOf": [
+            {"type": "null"},
+            {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4}
+          ]
+        }
+      }
+    },
+    "skills": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string"},
+          "key": {"type": "string", "minLength": 1},
+          "cooldown": {"type": "number", "minimum": 0, "maximum": 3600},
+          "priority": {"type": "integer", "minimum": 1},
+          "hold_ms": {"type": "integer", "minimum": 0, "maximum": 60000},
+          "enabled": {"type": "boolean"}
+        }
+      }
+    },
+    "timing": {
+      "type": "object",
+      "properties": {
+        "tick_interval": {"type": "number", "minimum": 0.01, "maximum": 5},
+        "cooldown_jitter": {"type": "number", "minimum": 0, "maximum": 1},
+        "gap_min": {"type": "number", "minimum": 0, "maximum": 10},
+        "gap_max": {"type": "number", "minimum": 0, "maximum": 10}
+      }
+    },
+    "safety": {
+      "type": "object",
+      "properties": {
+        "toggle_key": {"type": "string"},
+        "stop_key": {"type": "string"},
+        "corner_failsafe": {"type": "boolean"},
+        "max_session_minutes": {"type": "number", "minimum": 0, "maximum": 1440}
+      }
+    },
+    "settings": {
+      "type": "object",
+      "properties": {
+        "press_ms": {"type": "integer", "minimum": 0, "maximum": 10000},
+        "jitter_ms": {"type": "integer", "minimum": 0, "maximum": 10000},
+        "jitter_x": {"type": "integer", "minimum": 0, "maximum": 200},
+        "jitter_y": {"type": "integer", "minimum": 0, "maximum": 200},
+        "instant_move": {"type": "boolean"},
+        "record_flags": {
+          "type": "object",
+          "properties": {
+            "keyboard": {"type": "boolean"},
+            "mouse_click": {"type": "boolean"},
+            "wheel": {"type": "boolean"},
+            "mouse_move": {"type": "boolean"}
+          }
+        },
+        "macro_dir": {"type": "string"},
+        "script_dir": {"type": "string"},
+        "max_steps": {"type": "integer", "minimum": 1, "maximum": 100000},
+        "repeat": {"type": "integer", "minimum": 0, "maximum": 100000},
+        "round_wait_ms": {"type": "integer", "minimum": 0, "maximum": 3600000},
+        "speed": {"type": "number", "minimum": 0.06, "maximum": 15},
+        "on_window_lost": {"type": "string", "enum": ["pause", "continue"]}
+      }
+    },
+    "hotkeys": {
+      "type": "object",
+      "properties": {
+        "clicker_toggle": {"type": "string"},
+        "script_toggle": {"type": "string"},
+        "macro_record": {"type": "string"},
+        "macro_play": {"type": "string"},
+        "pause_resume": {"type": "string"},
+        "emergency_stop": {"type": "string"}
+      }
+    },
+    "clicker": {
+      "type": "object",
+      "properties": {
+        "button": {"type": "string", "enum": ["left", "right", "middle"]},
+        "mode": {"type": "string", "enum": ["click", "hold_click", "press_hold"]},
+        "interval_ms": {"type": "integer", "minimum": 1, "maximum": 60000},
+        "press_ms": {"type": "integer", "minimum": 0, "maximum": 60000},
+        "hold_ms": {"type": "integer", "minimum": 0, "maximum": 60000},
+        "repeat": {"type": "integer", "minimum": 0, "maximum": 1000000},
+        "max_seconds": {"type": "integer", "minimum": 0, "maximum": 86400},
+        "start_delay_ms": {"type": "integer", "minimum": 0, "maximum": 60000},
+        "require_foreground": {"type": "boolean"}
+      }
+    }
+  },
+  "additionalProperties": true
+}

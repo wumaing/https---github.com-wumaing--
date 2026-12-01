@@ -96,10 +96,12 @@ def test_point_corner_maps_inside_client(monkeypatch):
     assert 0 <= x <= 1920 and 0 <= y <= 1080
 
 
-def test_point_without_window_returns_client_coords(monkeypatch):
+def test_point_without_window_raises(monkeypatch):
+    """无 hwnd 时裸返回坐标 = 往任意前台窗口上点，必须报错退出而不是放行。"""
     monkeypatch.setattr(macro_module.window, "is_alive", lambda hwnd: False)
     p = _player({})
-    assert p._point({"x": 10, "y": 20}, None, 1.0, 0, 0) == (10, 20)
+    with pytest.raises(RuntimeError, match="未绑定目标窗口"):
+        p._point({"x": 10, "y": 20}, None, 1.0, 0, 0)
 
 
 # ---------------------------------------------------------------------------

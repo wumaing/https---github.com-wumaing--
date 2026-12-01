@@ -116,9 +116,18 @@ def test_stop_breaks_foreground_wait(window_found, fake_inputs):
     assert time.perf_counter() - started < 2.0
 
 
-def test_no_window_handle_skips_guard(window_found, fake_inputs):
-    """宏没记窗口标题时没有靶子，只能照打（此时前台守卫无意义）。"""
+def test_no_window_refuses_and_injects_nothing(window_found, fake_inputs):
+    """宏没记窗口标题：拒绝回放并报错，0 注入（旧行为是绕过前台守卫照打，已封死）。"""
     window_found.setattr(macro_module.window, "find_window", lambda title: None)
     window_found.setattr(macro_module.window, "is_foreground", lambda hwnd: False)
     player = _run_briefly(_player(dict(MACRO, window={})))
-    assert player.events_done == 4
+    assert player.events_done == 0
+    assert _injections(fake_inputs) == []
+
+
+def test_window_not_found_refuses_and_injects_nothing(window_found, fake_inputs):
+    """宏记了窗口标题但当前找不到（window="cmd" 之类）：同样拒绝回放，0 注入。"""
+    window_found.setattr(macro_module.window, "find_window", lambda title: None)
+    player = _run_briefly(_player())
+    assert player.events_done == 0
+    assert _injections(fake_inputs) == []

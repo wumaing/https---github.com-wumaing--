@@ -119,10 +119,13 @@ def _thumb_image(path: str, w: int, h: int):
 
 
 def _abs_template(path: str) -> str:
-    """脚本里存的是 templates/xxx.png 相对路径，转成绝对路径再读。"""
+    """脚本里存的是 templates/xxx.png 相对路径，转成绝对路径再读；越界路径返回空串。"""
     if not path:
         return ""
-    return path if os.path.isabs(path) else os.path.join(cfg_module.BASE_DIR, path)
+    try:
+        return cfg_module.resolve_path(path)
+    except ValueError:
+        return ""
 
 
 # ---------------------------------------------------------------------------
@@ -3127,9 +3130,9 @@ class App(ctk.CTk):
         if selected and selected != AUTO_WINDOW:
             hwnd = window.find_window(selected)
             if not hwnd:
-                self._log("选中的窗口没找到，脚本会按屏幕坐标执行")
+                self._log("选中的窗口没找到，脚本将拒绝运行（不会退化成对屏幕乱点）")
         elif not single:
-            self._log("没选窗口，找图会截整个屏幕（可能截到别的程序）")
+            self._log("没选窗口，脚本将拒绝运行；请先在顶栏选择游戏窗口")
 
         script = copy.deepcopy(self.script)
         # 注意：后台线程里绝对不能直接碰 Tk 控件（after() 也会卡住线程），

@@ -21,6 +21,16 @@ def make_runner(steps=None, **kwargs):
     return script_module.ScriptRunner(script, None, **kwargs)
 
 
+def make_bound_runner(monkeypatch, steps=None):
+    """绑了窗口的 runner：S-1 之后无 hwnd 一律拒绝执行，点击/按键测试必须有靶子。"""
+    runner = make_runner(steps)
+    runner.hwnd = 111
+    monkeypatch.setattr(script_module.window, "is_alive", lambda hwnd: True)
+    monkeypatch.setattr(script_module.window, "is_foreground", lambda hwnd: True)
+    monkeypatch.setattr(script_module.window, "client_to_screen", lambda hwnd, x, y: (x, y))
+    return runner
+
+
 # ----------------------------------------------------------------------
 # 点击偏移
 # ----------------------------------------------------------------------
@@ -41,8 +51,8 @@ def test_resolve_click_point_no_match_is_origin():
     assert make_runner()._resolve_click_point({}) == (0, 0)
 
 
-def test_click_uses_offset_and_keeps_move(fake_inputs):
-    runner = make_runner()
+def test_click_uses_offset_and_keeps_move(fake_inputs, monkeypatch):
+    runner = make_bound_runner(monkeypatch)
     runner.last_match = {"cx": 100, "cy": 50, "w": 40, "h": 20, "score": 0.9, "template": "a.png"}
     result = runner._do_click({"type": "click", "target": "last_match",
                                "anchor_x": 0.0, "anchor_y": 1.0, "hold_ms": 20})
@@ -52,8 +62,8 @@ def test_click_uses_offset_and_keeps_move(fake_inputs):
     assert moved and moved[0][1] == (80, 60)
 
 
-def test_click_coords_ignores_anchor(fake_inputs):
-    runner = make_runner()
+def test_click_coords_ignores_anchor(fake_inputs, monkeypatch):
+    runner = make_bound_runner(monkeypatch)
     runner.last_match = {"cx": 100, "cy": 50, "w": 40, "h": 20, "score": 0.9, "template": "a.png"}
     result = runner._do_click({"type": "click", "target": "coords", "x": 7, "y": 9,
                                "anchor_x": 0.0, "anchor_y": 0.0, "hold_ms": 20})

@@ -82,14 +82,15 @@ class GameAutoEngine:
                     fg = window.win32gui.GetWindowText(window.win32gui.GetForegroundWindow())
                     self.log.warning("找不到标题包含「%s」的窗口（当前前台是「%s」）。"
                                      "不会退化成对前台窗口操作，请在界面里重新选择目标窗口",
-                                     keyword, fg)
+                                     keyword, window.mask_title(fg))
                 else:
                     self.log.warning("没有可用的目标窗口：请先切到游戏窗口，或在界面里指定窗口")
             return False
         self.hwnd = hwnd
         title = window.win32gui.GetWindowText(hwnd)
         self.mode = window.detect_mode(hwnd)
-        self.log.info("已绑定窗口：%s（hwnd=%s，模式=%s）", title, hwnd, window.MODE_TEXT.get(self.mode, self.mode))
+        self.log.info("已绑定窗口：%s（hwnd=%s，模式=%s）",
+                      window.mask_title(title), hwnd, window.MODE_TEXT.get(self.mode, self.mode))
         self._probe_capture()
         return True
 
@@ -252,9 +253,15 @@ class GameAutoEngine:
         self.log.info("引擎启动（dry_run=%s，状态=%s）", self.dry_run, self.state)
 
         # 起跑前先检查模板文件，缺文件的话入口按钮永远点不到，提前说清楚
+        def _tpl_exists(p) -> bool:
+            try:
+                return os.path.exists(cfg_module.resolve_path(p))
+            except ValueError:
+                return False        # 越界路径（../ 穿越）按"不存在"处理，不崩引擎
+
         missing = [
             p for p in self.cfg["entry"].get("templates", [])
-            if not os.path.exists(cfg_module.resolve_path(p))
+            if not _tpl_exists(p)
         ]
         if missing:
             self.log.warning("以下按钮模板不存在，入口按钮将无法识别：%s", "、".join(missing))

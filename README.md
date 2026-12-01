@@ -48,7 +48,7 @@ pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
 python app.py
 ```
 
-依赖：Python 3.10+（实测 3.13.1）、customtkinter、opencv-python、mss、pywin32、keyboard、pillow。
+依赖：Python 3.10+（实测 3.13.1）、customtkinter、opencv-python、mss、pywin32、keyboard、pillow。依赖已精确 pin，安全说明见 [SECURITY.md](SECURITY.md)。
 
 ## 打包
 
@@ -82,6 +82,8 @@ python -m pytest tests/ --cov=modules.vision --cov=modules.config --cov-branch -
 
 ## 文档
 
+- [修复任务_2026-12-01.md](docs/修复任务_2026-12-01.md) —— 测试专家团下发的 10 项修复任务书（S-1~S-5 / I-1~I-5，含证据位置与闭环标准）
+- [修复交付_2026-12-01.md](docs/修复交付_2026-12-01.md) —— 安全与集成修复 10 项：空窗口守卫 / 系统键过滤 / 路径穿越 / 契约测试 / CI 安全扫描
 - [使用说明.md](docs/使用说明.md) —— 完整使用手册（含每个版本的变化）
 - [v1.6.4_改造说明.md](docs/v1.6.4_改造说明.md) —— 查看保存路径 / 跳转越界告警 / 拖动排序复核的实现与验证
 - [v1.6.3_改造说明.md](docs/v1.6.3_改造说明.md) —— 点击偏移 / 多分支 / 失败截图的实现、踩到的坑、验证方式

@@ -1,6 +1,10 @@
 [run]
 branch = True
 source = modules
+; Tk UI 依赖真实图形环境，CI 无法驱动，不计入覆盖率门禁
+omit =
+    modules/ui_canvas.py
+    modules/ui_capture.py
 
 [report]
 show_missing = True

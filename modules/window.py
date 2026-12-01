@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import time
 
 import win32api
@@ -16,6 +17,20 @@ import win32con
 import win32gui
 
 user32 = ctypes.windll.user32
+
+
+def mask_title(title: str, keep: int = 2) -> str:
+    """窗口标题脱敏：只留前 keep 个字符 + 短哈希，用于写日志。
+
+    窗口标题可能带用户名、文档名、聊天对象这类 PII，完整落盘到 logs/run.log
+    等于把隐私写进文件；留个前缀 + 哈希既能区分"是不是同一个窗口"，又读不出原文。
+    """
+    text = str(title or "").strip()
+    if not text:
+        return ""
+    digest = hashlib.sha1(text.encode("utf-8", "ignore"),
+                          usedforsecurity=False).hexdigest()[:8]
+    return f"{text[:keep]}…#{digest}"
 
 
 def enable_dpi_awareness() -> None:

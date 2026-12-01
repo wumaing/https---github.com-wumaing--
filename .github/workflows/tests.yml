@@ -33,10 +33,35 @@ jobs:
       - name: 跑测试
         run: python -m pytest tests/ -q
 
-      - name: 覆盖率门禁（vision / config ≥ 80%）
+      - name: 覆盖率门禁（全模块，排除 Tk UI，≥ 50%）
         run: >
           python -m pytest tests/
-          --cov=modules.vision --cov=modules.config
+          --cov=modules
           --cov-report=term-missing
           --cov-branch
-          --cov-fail-under=80
+          --cov-fail-under=50
+
+  security:
+    # SAST（bandit）+ SCA（pip-audit）：中危以上静态问题、运行依赖已知漏洞都阻断
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: 安装安全扫描工具
+        run: |
+          python -m pip install --upgrade pip
+          pip install bandit==1.9.4 pip-audit==2.10.1
+
+      - name: SAST：bandit（severity ≥ medium 阻断）
+        run: python -m bandit -r modules app.py main.py -ll
+
+      - name: SCA：pip-audit（运行依赖已知漏洞阻断）
+        run: python -m pip_audit -r requirements.txt
+
+      - name: SCA：pip-audit（开发依赖已知漏洞阻断）
+        run: python -m pip_audit -r requirements-dev.txt

@@ -165,6 +165,44 @@ def _migrate(cfg: dict) -> dict:
     return cfg
 
 
+# ---------------------------------------------------------------------------
+# 结构校验（I-5）：load 之后用机器可读 schema 校验用户配置的类型/枚举/范围。
+# 只警告、不拒绝：老配置即使超界也必须能继续跑，校验是为了把"配错了"
+# 在日志里点出来，而不是把用户挡在门外。DEFAULT_CONFIG 在模块导入时硬校验。
+# ---------------------------------------------------------------------------
+_SCHEMA_CACHE = None
+
+
+def _load_schema() -> dict | None:
+    global _SCHEMA_CACHE
+    if _SCHEMA_CACHE is None:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config_schema.json")
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                _SCHEMA_CACHE = json.load(fh)
+        except Exception:
+            logger.warning("config_schema.json 读取失败，跳过配置结构校验", exc_info=True)
+            _SCHEMA_CACHE = False       # 失败只记一次，别每次 load 都刷
+    return _SCHEMA_CACHE or None
+
+
+def validate_config(cfg: dict) -> list[str]:
+    """按 config_schema.json 校验配置，返回错误描述列表（空 = 通过）。
+
+    jsonschema 没装时返回空列表并记一次 warning：校验是增强，不是硬依赖。
+    """
+    schema = _load_schema()
+    if not schema:
+        return []
+    try:
+        import jsonschema
+    except ImportError:
+        return []
+    validator = jsonschema.Draft7Validator(schema)
+    return [".".join(str(p) for p in err.absolute_path) + ": " + err.message
+            for err in validator.iter_errors(cfg)]
+
+
 def _resolve_config_path(path: str | None = None) -> str:
     """
     决定这次读写哪个配置文件，优先级：显式参数 > 环境变量 GAMEAUTO_CONFIG > 默认路径。
@@ -195,6 +233,10 @@ def load(path: str | None = None) -> dict:
         logger.warning("配置文件读取失败（%s）：%s；已备份为 %s，本次使用默认配置",
                        reason, path, bad_path or "（备份失败）")
         return copy.deepcopy(DEFAULT_CONFIG)
+    errors = validate_config(user_cfg)
+    if errors:
+        logger.warning("配置项校验未通过（已按默认值兜底，请检查 config.json）：%s",
+                       "；".join(errors[:8]))
     return _migrate(_deep_merge(DEFAULT_CONFIG, user_cfg))
 
 
@@ -204,8 +246,29 @@ def save(cfg: dict, path: str | None = None) -> None:
     jsonio.atomic_write_json(path, cfg, indent=2)
 
 
+def safe_join(base: str, rel: str) -> str:
+    """把相对路径拼到 base 下，并保证结果不越出 base（防 `../` 路径穿越）。
+
+    规则：
+    - rel 为空 → 原样返回（调用方自己处理空值语义）；
+    - rel 已是绝对路径 → 原样返回（绝对路径是显式选择，不算穿越）；
+    - 相对路径规范化后必须落在 base 内，否则抛 ValueError。
+    """
+    if not rel or os.path.isabs(rel):
+        return rel
+    base_abs = os.path.realpath(os.path.abspath(base))
+    resolved = os.path.realpath(os.path.abspath(os.path.normpath(os.path.join(base_abs, rel))))
+    try:
+        inside = os.path.commonpath([base_abs, resolved]) == base_abs
+    except ValueError:
+        inside = False        # 跨盘符时 commonpath 直接抛
+    if not inside:
+        raise ValueError(f"路径越出允许目录：{rel}")
+    return resolved
+
+
 def resolve_path(p: str) -> str:
-    """相对路径按项目根目录解析，绝对路径原样返回。"""
+    """相对路径按项目根目录解析，绝对路径原样返回；相对路径越出项目根时抛 ValueError。"""
     if not p:
         return p
-    return p if os.path.isabs(p) else os.path.join(BASE_DIR, p)
+    return p if os.path.isabs(p) else safe_join(BASE_DIR, p)

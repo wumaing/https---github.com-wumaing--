@@ -1,8 +1,9 @@
-opencv-python>=4.9
-numpy>=1.24
-mss>=9.0
-pywin32>=306
-keyboard>=0.13.5
-customtkinter>=5.2
-pillow>=10.0
-pyinstaller>=6.0
+# 运行依赖（精确 pin；升级请走 CI 的 pip-audit 复核后再改这里）
+opencv-python==4.13.0.90
+numpy==2.3.0
+mss==10.2.0
+pywin32==312
+keyboard==0.13.5
+customtkinter==6.0.0
+pillow==13.0.0
+pyinstaller==6.22.3

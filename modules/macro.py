@@ -321,14 +321,17 @@ class Player(threading.Thread):
                         rec_w, rec_h, cur_w, cur_h, scale, ox, oy)
         elif title:
             if self.log:
-                self.log.warning("没找到窗口「%s」，按录制时的客户区坐标原样回放", title)
+                self.log.warning("没找到窗口「%s」", window.mask_title(title))
 
         return hwnd, scale, ox, oy
 
     def _point(self, event: dict, hwnd, scale: float, ox: int, oy: int):
         x = int(round(event.get("x", 0) * scale)) + ox
         y = int(round(event.get("y", 0) * scale)) + oy
-        if hwnd and window.is_alive(hwnd):
+        if not hwnd:
+            # 无 hwnd 时裸返回客户区坐标 = 往任意前台窗口上点，直接报错退出
+            raise RuntimeError("未绑定目标窗口，拒绝回放坐标")
+        if window.is_alive(hwnd):
             return window.client_to_screen(hwnd, x, y)
         return x, y
 
@@ -341,6 +344,13 @@ class Player(threading.Thread):
             return
 
         hwnd, scale, ox, oy = self._setup_geometry()
+        if not hwnd:
+            # 宏没记窗口、或目标窗口当前找不到：坐标换算是瞎猜、前台守卫也没靶子，
+            # 注入会落在任意前台窗口上 —— 拒绝回放并报错，绝不绕过守卫照打
+            if self.log:
+                self.log.error("未绑定目标窗口，拒绝回放（请先把游戏窗口开出来，"
+                               "或重新对着目标窗口录制宏）")
+            return
         name = self.macro.get("name", "未命名")
         total_s = (events[-1].get("t", 0) / 1000.0) / self.speed
         if self.log:
@@ -391,7 +401,12 @@ class Player(threading.Thread):
 
         返回 False 表示等待期间被叫停，调用方应直接收工。
         """
-        if not hwnd or self.on_window_lost == "continue":
+        if not hwnd:
+            # 守卫没有靶子等于没有守卫：拒绝注入（正常流程在 run() 里已经拦过，这是兜底）
+            if self.log:
+                self.log.error("未绑定目标窗口，拒绝注入")
+            return False
+        if self.on_window_lost == "continue":
             return True
         if window.is_foreground(hwnd):
             return True
@@ -432,7 +447,11 @@ def macro_dir() -> str:
         custom = str(cfg_module.load().get("settings", {}).get("macro_dir") or "").strip()
     except Exception:
         custom = ""
-    path = cfg_module.resolve_path(custom or "macros")
+    try:
+        path = cfg_module.resolve_path(custom or "macros")
+    except ValueError:
+        # 相对路径越出项目根（如 ../x）：拒绝穿越，回退默认目录
+        path = os.path.join(cfg_module.BASE_DIR, "macros")
     os.makedirs(path, exist_ok=True)
     return path
 
@@ -447,6 +466,8 @@ def list_macros() -> list[dict]:
         try:
             with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
+            if not isinstance(data, dict):
+                continue                # 顶层不是对象的 JSON 不是宏，跳过不崩
             events = data.get("events") or []
             last_t = events[-1].get("t", 0) if events else 0
             items.append({

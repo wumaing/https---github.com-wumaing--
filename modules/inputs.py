@@ -119,6 +119,15 @@ _MOUSE_BUTTON_ALIASES = {
 for _i in range(10):
     _VK_SPECIAL[f"num{_i}"] = 0x60 + _i
 
+# 脚本/宏里禁止注入的系统键：win+r 能开"运行"框、printscreen 能触发系统截图，
+# 导入的第三方脚本一旦带这些键，就可能经系统 UI 执行任意命令（win→r→键入→enter）。
+BLOCKED_SYSTEM_KEYS = {"win", "lwin", "rwin", "apps", "printscreen"}
+
+
+def is_blocked_system_key(name: str) -> bool:
+    """键名是否属于禁止注入的系统键（脚本 key/burst 步骤在发送前必须过滤）。"""
+    return str(name or "").strip().lower() in BLOCKED_SYSTEM_KEYS
+
 # 需要加"扩展键"标志的键，不加的话方向键、Home 之类会被识别成小键盘上的同号键
 _EXTENDED_KEYS = {
     "insert", "delete", "del", "home", "end", "pageup", "pagedown",

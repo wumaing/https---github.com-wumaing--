@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import time
 
@@ -23,6 +24,9 @@ import cv2
 import numpy as np
 
 from . import config as cfg_module
+
+
+logger = logging.getLogger(__name__)
 
 
 class ScreenGrabber:
@@ -185,7 +189,12 @@ class TemplateCache:
         self._cache: dict[str, tuple[float, np.ndarray]] = {}
 
     def get(self, path: str) -> np.ndarray | None:
-        abs_path = cfg_module.resolve_path(path)
+        try:
+            abs_path = cfg_module.resolve_path(path)
+        except ValueError:
+            # 脚本里写了 ../ 这类越界模板路径：拒绝读盘，别让任意文件进内存
+            logger.warning("[安全] 模板路径越界，拒绝读取：%s", path)
+            return None
         if not os.path.exists(abs_path):
             return None
         mtime = os.path.getmtime(abs_path)

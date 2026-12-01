@@ -59,10 +59,17 @@ FAIL_POLICIES = {"retry": "重试", "skip": "跳过", "pause": "暂停"}
 
 
 def script_dir() -> str:
-    """脚本目录：优先读 config 里的 settings.script_dir，默认 scripts/。"""
+    """脚本目录：优先读 config 里的 settings.script_dir，默认 scripts/。
+
+    相对路径不许越出项目根（防 `../` 穿越）；越界配置回退默认目录并记 warning。
+    """
     cfg = cfg_module.load()
     name = str(cfg.get("settings", {}).get("script_dir") or "scripts")
-    path = name if os.path.isabs(name) else os.path.join(cfg_module.BASE_DIR, name)
+    try:
+        path = cfg_module.resolve_path(name)
+    except ValueError:
+        logger.warning("脚本目录配置越界（%s），已回退到 scripts/", name)
+        path = os.path.join(cfg_module.BASE_DIR, "scripts")
     os.makedirs(path, exist_ok=True)
     return path
 
@@ -653,6 +660,9 @@ class ScriptRunner(threading.Thread):
         key = str(step.get("key", "")).strip()
         if not key:
             return StepResult(ok=False, message="没设按键")
+        if inputs.is_blocked_system_key(key):
+            self.log.warning("[安全] 按键 %s 属于系统键，已过滤不发送", key.upper())
+            return StepResult(ok=False, message=f"系统键 {key.upper()} 已过滤，未发送")
         if not self._ensure_window():
             return StepResult(ok=False, message="窗口不在前台")
         hold = max(10, int(step.get("hold_ms", self.settings.get("press_ms", 60))))
@@ -673,11 +683,20 @@ class ScriptRunner(threading.Thread):
         那样中间的右键/E 根本插不进去。
         """
         keys = [str(k).strip() for k in step.get("keys", []) if str(k).strip()]
+        blocked = [k for k in keys if inputs.is_blocked_system_key(k)]
+        if blocked:
+            self.log.warning("[安全] 持续按键里的系统键 %s 已过滤",
+                             "、".join(k.upper() for k in blocked))
+            keys = [k for k in keys if not inputs.is_blocked_system_key(k)]
         if not keys:
-            return StepResult(ok=False, message="没设按键")
+            return StepResult(ok=False,
+                              message="没设按键" if not blocked else "按键全是系统键，已全部过滤")
         duration = max(0, int(step.get("duration_ms", 5000)))
         interval = max(50, int(step.get("interval_ms", 1000)))
         hold = max(10, int(step.get("hold_ms", self.settings.get("press_ms", 60))))
+
+        if not self._ensure_window():
+            return StepResult(ok=False, message="未绑定目标窗口或窗口不在前台，已中断")
 
         end = time.perf_counter() + duration / 1000.0
         rounds = 0
@@ -891,7 +910,11 @@ class ScriptRunner(threading.Thread):
 
     def _ensure_window(self) -> bool:
         if not self.hwnd:
-            return True
+            # 没绑窗口时坐标是裸屏幕坐标、前台守卫形同虚设，
+            # 键鼠会落在任意前台窗口上（含系统"运行"框）——宁可不跑，绝不绕过守卫
+            self.log.error("未绑定目标窗口，拒绝运行（请在顶栏「窗口」里选择游戏窗口）")
+            self.stop_event.set()
+            return False
         if not window.is_alive(self.hwnd):
             self.log.error("目标窗口已关闭")
             self.stop_event.set()
@@ -913,9 +936,10 @@ class ScriptRunner(threading.Thread):
         return area, offset_x, offset_y, roi
 
     def _to_screen(self, x: int, y: int) -> tuple[int, int]:
-        if self.hwnd:
-            return window.client_to_screen(self.hwnd, x, y)
-        return int(x), int(y)
+        if not self.hwnd:
+            # 无 hwnd 时裸返回屏幕坐标 = 往任意前台窗口上点，直接报错退出
+            raise RuntimeError("未绑定目标窗口，拒绝换算屏幕坐标")
+        return window.client_to_screen(self.hwnd, x, y)
 
     def _client_width(self) -> int:
         """当前客户区宽度，用于模板自动缩放；拿不到返回 0（不缩放）。"""
@@ -981,11 +1005,36 @@ def save_script(script: dict, path: str | None = None) -> str:
 
 
 def load_script(path: str) -> dict | None:
+    """读脚本 JSON；读不动或结构不合法都返回 None 并记 warning（界面靠 if not data 兜底）。
+
+    结构白名单：顶层必须是对象；version 必须是整数、name 必须是字符串（出现的话）；
+    steps 必须是"步骤对象"的列表。坏结构直接拒载，免得 UI 拿字符串 steps 渲染到崩。
+    """
     data, error = jsonio.read_json(path)
     if error is not None:
         logger.warning("脚本读取失败（%s）：%s", path, error)
         return None
+    if not _valid_script_data(data, path):
+        return None
     return data
+
+
+def _valid_script_data(data, path: str) -> bool:
+    if not isinstance(data, dict):
+        logger.warning("脚本结构非法（顶层不是 JSON 对象）：%s", path)
+        return False
+    if "version" in data and not isinstance(data["version"], int):
+        logger.warning("脚本结构非法（version 不是整数）：%s", path)
+        return False
+    if "name" in data and not isinstance(data["name"], str):
+        logger.warning("脚本结构非法（name 不是字符串）：%s", path)
+        return False
+    steps = data.get("steps")
+    if steps is not None and (
+            not isinstance(steps, list) or not all(isinstance(s, dict) for s in steps)):
+        logger.warning("脚本结构非法（steps 不是步骤列表）：%s", path)
+        return False
+    return True
 
 
 def delete_script(path: str) -> bool:
