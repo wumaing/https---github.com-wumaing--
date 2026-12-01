@@ -49,7 +49,11 @@ STEP_TYPES = {
     "wait": "等待",
     "if": "条件跳转",
     "goto": "无条件跳转",
+    "branch": "多分支",
 }
+
+# 一次运行最多留多少张失败截图：脚本是"一直重复"跑的，不设上限会把磁盘写满
+MAX_FAIL_SHOTS = 30
 
 FAIL_POLICIES = {"retry": "重试", "skip": "跳过", "pause": "暂停"}
 
@@ -61,6 +65,69 @@ def script_dir() -> str:
     path = name if os.path.isabs(name) else os.path.join(cfg_module.BASE_DIR, name)
     os.makedirs(path, exist_ok=True)
     return path
+
+
+def fail_dir() -> str:
+    """失败现场目录：logs/fail/，截图和同名 json 放一起。"""
+    path = os.path.join(cfg_module.BASE_DIR, "logs", "fail")
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def latest_fail_snapshot() -> str | None:
+    """最近一张失败截图（给界面的「失败截图」按钮用）；没有就返回 None。"""
+    path = fail_dir()
+    try:
+        shots = [os.path.join(path, n) for n in os.listdir(path) if n.lower().endswith(".png")]
+    except OSError:
+        return None
+    if not shots:
+        return None
+    return max(shots, key=os.path.getmtime)
+
+
+def elide_path(path: str, max_len: int = 58) -> str:
+    """路径太长时省略中间层级，保留盘符/首层目录和最后的文件夹 + 文件名。
+
+    D:\\huihua\\game_auto\\scripts\\漫威争锋_血猎循环刷.json
+      → D:\\huihua\\…\\scripts\\漫威争锋_血猎循环刷.json
+
+    短路径原样返回；实在拼不出来（层级太少）才用"头尾各截一半"兜底。
+    """
+    text = str(path or "")
+    if len(text) <= max_len:
+        return text
+    parts = [p for p in text.replace("/", os.sep).split(os.sep) if p]
+    if len(parts) >= 3:
+        prefix = "\\\\" if text.startswith("\\\\") else ""
+        head = prefix + parts[0] + os.sep + parts[1]
+        tail = os.sep.join(parts[-2:])
+        candidate = f"{head}{os.sep}…{os.sep}{tail}"
+        if len(candidate) <= max_len:
+            return candidate
+    keep_head = max(4, (max_len - 1) // 2)
+    keep_tail = max(4, max_len - 1 - keep_head)
+    return text[:keep_head] + "…" + text[-keep_tail:]
+
+
+def jump_target_warning(step: dict, total: int) -> str:
+    """跳转类步骤的目标越界提示；返回空串表示没问题（界面拿来标红）。"""
+    kind = step.get("type")
+    if kind == "goto":
+        key, label = "target", "无条件跳转"
+    elif kind == "if":
+        key, label = "goto", "条件跳转"
+    else:
+        return ""
+    try:
+        target = int(step.get(key, 0))
+    except (TypeError, ValueError):
+        return f"{label}目标不是数字，不会跳转"
+    if total <= 0:
+        return ""
+    if not 1 <= target <= total:
+        return f"{label}目标第 {target} 步不存在（共 {total} 步），不会跳转"
+    return ""
 
 
 def _new_id(steps: list[dict]) -> int:
@@ -78,8 +145,12 @@ def default_step(kind: str, steps: list[dict] | None = None) -> dict:
         base.update({"colors": [], "tolerance": 12, "mode": "ratio",
                      "min_ratio": 0.3, "roi": None, "timeout_ms": 0})
     elif kind == "click":
+        # anchor 是命中框里的相对点（0~1），默认 0.5/0.5 = 正中心，和老脚本一致；
+        # 偏移再叠加：dy_pct 按框高算（"按钮下方 20%"），dy_px 按像素算（"再往下 12px"）
         base.update({"target": "last_match", "x": 0, "y": 0,
-                     "button": "left", "hold_ms": 60})
+                     "button": "left", "hold_ms": 60,
+                     "anchor_x": 0.5, "anchor_y": 0.5,
+                     "dx_pct": 0.0, "dy_pct": 0.0, "dx_px": 0, "dy_px": 0})
     elif kind == "key":
         base.update({"key": "e", "hold_ms": 60, "repeat": 1, "interval_ms": 80})
     elif kind == "burst":
@@ -92,6 +163,14 @@ def default_step(kind: str, steps: list[dict] | None = None) -> dict:
         base.update({"cond": "found", "goto": sid + 1})
     elif kind == "goto":
         base.update({"target": sid + 1})
+    elif kind == "branch":
+        # 顺序试几个"找图"，谁先命中就跳到它的 goto；全都没命中 → else_goto。
+        # 一个分支一条 case，roi/threshold 可以单独覆盖。
+        base.update({
+            "timeout_ms": 8000,
+            "cases": [{"templates": [], "roi": None, "threshold": 0.88, "goto": sid + 2}],
+            "else_goto": sid + 2,
+        })
     return base
 
 
@@ -111,7 +190,10 @@ def step_summary(step: dict) -> str:
         return f"{colors}  容差{int(step.get('tolerance', 12))}"
     if kind == "click":
         where = "上一步命中点" if step.get("target") == "last_match" else f"({step.get('x')}, {step.get('y')})"
-        return f"{where}  {({'left': '左键', 'right': '右键', 'middle': '中键'}).get(step.get('button', 'left'), '左键')}  按住{int(step.get('hold_ms', 60))}ms"
+        extra = _click_offset_text(step)
+        return (f"{where}{extra}  "
+                f"{({'left': '左键', 'right': '右键', 'middle': '中键'}).get(step.get('button', 'left'), '左键')}"
+                f"  按住{int(step.get('hold_ms', 60))}ms")
     if kind == "key":
         return f"{str(step.get('key', '')).upper()}  按住{int(step.get('hold_ms', 60))}ms × {int(step.get('repeat', 1))}"
     if kind == "burst":
@@ -127,7 +209,49 @@ def step_summary(step: dict) -> str:
         return f"{cond} → 跳到第 {int(step.get('goto', 0))} 步"
     if kind == "goto":
         return f"直接跳到第 {int(step.get('target', 0))} 步"
+    if kind == "branch":
+        cases = [c for c in (step.get("cases") or []) if isinstance(c, dict)]
+        parts = []
+        for case in cases[:3]:
+            names = "、".join(os.path.basename(t) for t in (case.get("templates") or [])[:2])
+            parts.append(f"{names or '未选模板'}→{int(case.get('goto', 0))}")
+        text = " / ".join(parts) if parts else "没有分支"
+        if len(cases) > 3:
+            text += f" 等{len(cases)}个"
+        return f"{text}  都没中→第 {int(step.get('else_goto', 0))} 步"
     return kind or "未知"
+
+
+def _click_offset_text(step: dict) -> str:
+    """点击摘要里那截"锚点/偏移"，没设置就返回空串，保证老摘要不变。"""
+    ax = float(step.get("anchor_x", 0.5))
+    ay = float(step.get("anchor_y", 0.5))
+    dx_pct = float(step.get("dx_pct", 0))
+    dy_pct = float(step.get("dy_pct", 0))
+    dx_px = float(step.get("dx_px", 0))
+    dy_px = float(step.get("dy_px", 0))
+    parts = []
+    if abs(ax - 0.5) > 1e-6 or abs(ay - 0.5) > 1e-6:
+        parts.append(f"锚点{ax:.2f},{ay:.2f}")
+    if abs(dx_pct) > 1e-6 or abs(dy_pct) > 1e-6:
+        parts.append(f"偏移{dx_pct * 100:+.0f}%/{dy_pct * 100:+.0f}%")
+    if abs(dx_px) > 1e-6 or abs(dy_px) > 1e-6:
+        parts.append(f"偏移{dx_px:+.0f}/{dy_px:+.0f}px")
+    return ("（" + "，".join(parts) + "）") if parts else ""
+
+
+def _slug(text: str, limit: int = 24) -> str:
+    """把失败信息压成能当文件名的片段：去掉路径分隔符和冒号这类字符。"""
+    keep = []
+    for ch in str(text):
+        # 除了字母数字和连字符，一律换成下划线：路径分隔符、冒号、空格都不会带进文件名
+        keep.append(ch if (ch.isalnum() or ch in "-_") else "_")
+        if len(keep) >= limit:
+            break
+    cleaned = "".join(keep).strip("_")
+    while "__" in cleaned:
+        cleaned = cleaned.replace("__", "_")
+    return cleaned
 
 
 @dataclass
@@ -169,6 +293,8 @@ class ScriptRunner(threading.Thread):
         self._goto_index = -1
         self._grabber: vision.ScreenGrabber | None = None
         self._templates = vision.TemplateCache()
+        self._fail_shots = 0          # 本次运行已经存了几张失败截图（有上限）
+        self._fail_keys: set[tuple[int, str]] = set()   # 已存过的 (步号, 原因)，防重复
 
     # ------------------------------------------------------------------
     # 对外控制
@@ -223,9 +349,10 @@ class ScriptRunner(threading.Thread):
                     self._wait_while_paused()
                     if self.stop_event.is_set():
                         break
-                    step = self.steps[index]
                     ok = self._exec_index(index)
-                    if step.get("type") in ("if", "goto") and ok and self._last_goto_used:
+                    # if / goto / branch 都靠 _last_goto_used + _goto_index 表达跳转，
+                    # 这里不再按类型判断，新加的跳转步骤才不会漏
+                    if ok and self._last_goto_used:
                         target = self._goto_index
                         self._last_goto_used = False
                         if 0 <= target < len(self.steps):
@@ -257,6 +384,26 @@ class ScriptRunner(threading.Thread):
     # ------------------------------------------------------------------
     # 单步
     # ------------------------------------------------------------------
+    def _should_snapshot(self, index: int, step: dict) -> bool:
+        """这一步失败了，值不值得留现场？
+
+        关键是分清"失败"和"分支"。像 `find_pic 找再来一局 → if 没找到就跳第 5 步`
+        这种写法，没找到是**正常流程**（on_fail=skip + 下一步是 if），
+        每轮都截图等于把磁盘写满，还全是没用的。
+        """
+        flag = step.get("snapshot", "auto")
+        if flag is False or flag == "off":
+            return False
+        if flag is True or flag == "always":
+            return True
+        # auto：被紧跟着的 if 消费掉结果的探测步骤，不算失败
+        if str(step.get("on_fail", "skip")) != "skip":
+            return True
+        nxt = self.steps[index + 1] if index + 1 < len(self.steps) else None
+        if isinstance(nxt, dict) and nxt.get("type") == "if":
+            return False
+        return True
+
     def _exec_index(self, index: int) -> bool:
         if index < 0 or index >= len(self.steps):
             return False
@@ -287,6 +434,8 @@ class ScriptRunner(threading.Thread):
                 result = self._do_if(step)
             elif kind == "goto":
                 result = self._do_goto(step)
+            elif kind == "branch":
+                result = self._do_branch(step)
             else:
                 result = StepResult(ok=False, message=f"未知步骤类型 {kind}")
         except Exception as exc:
@@ -317,6 +466,11 @@ class ScriptRunner(threading.Thread):
                     self._sleep(0.25)
                     if self._exec_once_more(step, index):
                         return True
+                result = self.results.get(index, result)
+
+        # 重试也救不回来才算"最终失败"：这时候留现场，否则事后只能靠一行"未命中"猜
+        if not result.ok and self._should_snapshot(index, step):
+            self._snapshot_failure(index, step, result)
         return bool(result.ok)
 
     def _exec_once_more(self, step, index) -> bool:
@@ -333,6 +487,8 @@ class ScriptRunner(threading.Thread):
             result = self._do_key(step)
         elif kind == "wait":
             result = self._do_wait(step)
+        elif kind == "branch":
+            result = self._do_branch(step)
         else:
             result = StepResult(ok=False, message="该步骤不支持重试")
         result.ms = (time.perf_counter() - started) * 1000.0
@@ -345,12 +501,40 @@ class ScriptRunner(threading.Thread):
     # ------------------------------------------------------------------
     # 各类步骤实现
     # ------------------------------------------------------------------
+    def _match_templates(self, step: dict):
+        """抓一帧，按 step 里的模板列表 + ROI 找一遍。
+
+        返回 (best, err)：best = (cx, cy, w, h, score, path)，坐标已换算成客户区；
+        截图失败时 best=None、err 是原因。找图和多分支共用这一份，免得两套逻辑跑偏。
+        """
+        shot, offset_x, offset_y, _roi = self._grab_client(step.get("roi"))
+        if shot is None:
+            return None, "截图失败"
+        threshold = float(step.get("threshold", 0.88))
+        scales = tuple(float(s) for s in (step.get("scales") or [1.0]))
+        cur_w = self._client_width()
+        best = None
+        for path in [t for t in step.get("templates", []) if t]:
+            tpl = self._templates.get(path)
+            if tpl is None:
+                continue
+            # 模板记过"录制时客户区宽"就按当前宽度自动缩放，否则用步骤里的档位
+            tpl_scales = vision.auto_scales(path, cur_w, fallback=scales)
+            found = vision.find_best(shot, tpl, threshold=threshold, scales=tpl_scales)
+            if not found:
+                continue
+            cand = (found[0] + offset_x, found[1] + offset_y,
+                    found[2], found[3], found[4], path)
+            if best is None or cand[4] > best[4]:
+                best = cand
+        return best, None
+
     def _do_find_pic(self, step: dict) -> StepResult:
         templates = [t for t in step.get("templates", []) if t]
         if not templates:
             return StepResult(ok=False, message="没选模板")
         threshold = float(step.get("threshold", 0.88))
-        scales = tuple(float(s) for s in (step.get("scales") or [1.0]))
+        roi = step.get("roi")
         timeout = max(0, int(step.get("timeout_ms", 3000)))
         deadline = time.perf_counter() + timeout / 1000.0
         best_result = StepResult(ok=False, message="未命中")
@@ -363,25 +547,9 @@ class ScriptRunner(threading.Thread):
             if not self._ensure_window():
                 return StepResult(ok=False, message="窗口不在前台")
 
-            shot, offset_x, offset_y, roi = self._grab_client(step.get("roi"))
-            if shot is None:
-                return StepResult(ok=False, message="截图失败")
-
-            best = None
-            cur_w = self._client_width()
-            for path in templates:
-                tpl = self._templates.get(path)
-                if tpl is None:
-                    continue
-                # 模板记过"录制时客户区宽"就按当前宽度自动缩放，否则用步骤里的档位
-                tpl_scales = vision.auto_scales(path, cur_w, fallback=scales)
-                found = vision.find_best(shot, tpl, threshold=threshold, scales=tpl_scales)
-                if not found:
-                    continue
-                if best is None or found[4] > best[4]:
-                    best = (found[0] + offset_x, found[1] + offset_y,
-                            found[2], found[3], found[4], path)
-
+            best, err = self._match_templates(step)
+            if err:
+                return StepResult(ok=False, message=err)
             if best:
                 cx, cy, w, h, score, path = best
                 hit = score >= threshold
@@ -428,11 +596,29 @@ class ScriptRunner(threading.Thread):
         self._last_detect_ok = False
         return StepResult(ok=False, score=found["ratio"], cx=cx, cy=cy, message=message)
 
+    def _resolve_click_point(self, step: dict) -> tuple[int, int]:
+        """把「命中框 + 锚点 + 偏移」算成一个客户区坐标。
+
+        默认 anchor 0.5/0.5、偏移全 0，算出来就是命中框正中心——和改之前一模一样，
+        老脚本不用动。anchor 是框内的相对点（0,0 = 左上角，1,1 = 右下角），
+        dx_pct/dy_pct 再按框宽高的百分比叠加，dx_px/dy_px 按像素叠加。
+        """
+        match = self.last_match or {}
+        cx = float(match.get("cx", 0) or 0)
+        cy = float(match.get("cy", 0) or 0)
+        w = float(match.get("w", 0) or 0)
+        h = float(match.get("h", 0) or 0)
+        ax = float(step.get("anchor_x", 0.5))
+        ay = float(step.get("anchor_y", 0.5))
+        x = (cx - w / 2.0) + w * ax + w * float(step.get("dx_pct", 0)) + float(step.get("dx_px", 0))
+        y = (cy - h / 2.0) + h * ay + h * float(step.get("dy_pct", 0)) + float(step.get("dy_px", 0))
+        return int(round(x)), int(round(y))
+
     def _do_click(self, step: dict) -> StepResult:
         if str(step.get("target", "last_match")) == "last_match":
             if not self.last_match:
                 return StepResult(ok=False, message="上一步没有命中点")
-            x, y = int(self.last_match["cx"]), int(self.last_match["cy"])
+            x, y = self._resolve_click_point(step)
         else:
             x, y = int(step.get("x", 0)), int(step.get("y", 0))
 
@@ -516,9 +702,78 @@ class ScriptRunner(threading.Thread):
         return StepResult(ok=True, message=f"{names} 持续{duration / 1000:.1f}秒，{rounds}轮共{taps}次")
 
     def _do_goto(self, step: dict) -> StepResult:
+        """无条件跳转：不做任何判断，直接跳。
+
+        目标越界（<1 或 >总步数）时不跳，只记一条警告——静默往下走会让人
+        以为"跳转生效了"，脚本跑到哪一步完全没法解释。
+        """
+        total = len(self.steps)
+        try:
+            target = int(step.get("target", 0))
+        except (TypeError, ValueError):
+            target = 0
+        if not 1 <= target <= total:
+            self.log.warning("[步骤%d] 无条件跳转目标「第 %s 步」不合法（共 %d 步），"
+                             "本次不跳转，继续执行下一步",
+                             self.current + 1, step.get("target"), total)
+            return StepResult(ok=True,
+                              message=f"目标第 {step.get('target')} 步不存在（共 {total} 步），不跳转")
         self._last_goto_used = True
-        self._goto_index = int(step.get("target", 0)) - 1
-        return StepResult(ok=True, message=f"跳到第 {step.get('target')} 步")
+        self._goto_index = target - 1
+        return StepResult(ok=True, message=f"跳到第 {target} 步")
+
+    def _do_branch(self, step: dict) -> StepResult:
+        """顺序试几个「找图」，谁先命中就跳到它的 goto；全都没命中就跳 else_goto。
+
+        解决的是"结算 / 胜利 / 跳过按钮三种状态可能同时出现"这类场景：
+        以前只能死等 3 秒再找一张图，找不到就跳过，现在等于一次探测多个候选。
+        """
+        cases = [c for c in (step.get("cases") or []) if isinstance(c, dict)]
+        if not cases:
+            return StepResult(ok=False, message="没有分支")
+        timeout = max(0, int(step.get("timeout_ms", 8000)))
+        deadline = time.perf_counter() + timeout / 1000.0
+        self._last_detect_ok = False
+        best_result = StepResult(ok=False, message="全部分支未命中")
+
+        while True:
+            if self.stop_event.is_set():
+                return StepResult(ok=False, message="已停止")
+            self._wait_while_paused()
+            if not self._ensure_window():
+                return StepResult(ok=False, message="窗口不在前台")
+
+            for case in cases:
+                # case 里的 templates / roi / threshold 覆盖外层默认值，一条分支一套参数
+                best, err = self._match_templates({**step, **case})
+                if err:
+                    return StepResult(ok=False, message=err)
+                if not best:
+                    continue
+                cx, cy, w, h, score, path = best
+                threshold = float(case.get("threshold", step.get("threshold", 0.88)))
+                if score < threshold:
+                    best_result = StepResult(ok=False, score=score, cx=cx, cy=cy,
+                                             message=f"{os.path.basename(path)} 分数{score:.3f} 未达阈值")
+                    continue
+                self.last_match = {"cx": cx, "cy": cy, "w": w, "h": h,
+                                   "score": score, "template": path}
+                self._last_detect_ok = True
+                target = int(case.get("goto", 0)) - 1
+                self._last_goto_used = True
+                self._goto_index = target
+                return StepResult(ok=True, score=score, cx=cx, cy=cy,
+                                  message=(f"{os.path.basename(path)} 分数{score:.3f} "
+                                           f"→ 跳到第 {target + 1} 步"))
+
+            if time.perf_counter() >= deadline:
+                else_goto = int(step.get("else_goto", 0)) - 1
+                if else_goto < 0:
+                    return best_result
+                self._last_goto_used = True
+                self._goto_index = else_goto
+                return StepResult(ok=True, message=f"全部分支超时 → 跳到第 {else_goto + 1} 步")
+            self._sleep(0.15)
 
     def _do_wait(self, step: dict) -> StepResult:
         if str(step.get("mode", "fixed")) == "stable":
@@ -575,6 +830,65 @@ class ScriptRunner(threading.Thread):
     # ------------------------------------------------------------------
     # 工具
     # ------------------------------------------------------------------
+    def _snapshot_failure(self, index: int, step: dict, result: StepResult) -> None:
+        """失败现场留证据：一张截图 + 一份同名 json（分数、阈值、ROI、模板）。
+
+        没有这一步，事后只能对着"未命中"三个字猜：是模板过期、ROI 圈错了、
+        还是窗口跑到后台了。截图尽量走窗口抓图（被遮挡也能抓），抓不到再退到全屏。
+        """
+        if self._fail_shots >= MAX_FAIL_SHOTS:
+            return
+        # 同一个步骤 + 同一个原因只存一次：脚本是循环跑的，同一个"未命中"能刷几十遍
+        key = (index, str(result.message))
+        if key in self._fail_keys:
+            return
+        shot = None
+        try:
+            shot, _, _, _ = self._grab_client(None)
+        except Exception:
+            shot = None
+        if shot is None:
+            try:
+                if self._grabber is None:
+                    self._grabber = vision.ScreenGrabber()
+                shot = self._grabber.grab()
+            except Exception:
+                shot = None
+        if shot is None:
+            return
+
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        tag = _slug(result.message) or "fail"
+        base = os.path.join(fail_dir(), f"{stamp}_step{index + 1:02d}_{tag}")
+        shot = vision.fit_width(shot, 1280)      # 2560 宽的客户区不适合整张存
+        if not vision.imwrite_unicode(base + ".png", shot):
+            return
+        self._fail_shots += 1
+        self._fail_keys.add(key)
+        height, width = shot.shape[:2]
+        payload = {
+            "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "step": index + 1,
+            "type": step.get("type"),
+            "message": result.message,
+            "score": round(float(result.score), 4),
+            "cx": result.cx,
+            "cy": result.cy,
+            "threshold": step.get("threshold"),
+            "templates": step.get("templates"),
+            "roi": step.get("roi"),
+            "cases": [{"templates": c.get("templates"), "goto": c.get("goto")}
+                      for c in (step.get("cases") or []) if isinstance(c, dict)],
+            "capture_size": [width, height],
+        }
+        try:
+            with open(base + ".json", "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, ensure_ascii=False, indent=2)
+        except OSError:
+            pass
+        result.extra["snapshot"] = base + ".png"
+        self.log.warning("[步骤%d] 失败现场已存：%s.png", index + 1, base)
+
     def _ensure_window(self) -> bool:
         if not self.hwnd:
             return True

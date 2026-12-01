@@ -7,7 +7,7 @@
     连点连摁   连点 / 连摁 / 长按，三种手感
     宏录制     键鼠录制 → 保存 → 回放（客户区相对坐标）
     设置       输入 / 录制 / 运行 / 快捷键
-    图色脚本   列表式图色脚本：找图 / 找色 / 点击 / 按键 / 等待 / 条件跳转
+    图色脚本   列表式图色脚本：找图 / 找色 / 点击 / 按键 / 等待 / 条件跳转 / 无条件跳转 / 多分支
 
 线程模型：
     引擎、连点、录制、回放全部跑在后台线程；
@@ -1474,7 +1474,7 @@ class App(ctk.CTk):
         top.pack(fill="x", pady=(10, 0))
         top.configure(height=112)
         top.pack_propagate(False)
-        self._card_header(top, "图色脚本", "找图 / 找色 / 点击 / 按键 / 等待 / 条件跳转，列表式编辑")
+        self._card_header(top, "图色脚本", "找图 / 找色 / 点击 / 按键 / 等待 / 条件跳转 / 无条件跳转 / 多分支，列表式编辑")
 
         bar = ctk.CTkFrame(top, fg_color="transparent")
         bar.pack(fill="x", padx=14, pady=(4, 2))
@@ -1497,6 +1497,13 @@ class App(ctk.CTk):
                           fg_color=color, hover_color="#222c3a",
                           text_color=(ACCENT if text == "保存" else MUTED),
                           border_width=1, border_color=LINE, command=command).pack(side="left", padx=(0, 6))
+
+        # 路径要看"这个脚本到底存哪了"，所以单独一个入口，不塞进上面那排文件操作里
+        self.script_path_btn = ctk.CTkButton(
+            bar, text="查看路径", width=76, height=30, corner_radius=7, font=f(12),
+            fg_color="#101720", hover_color="#222c3a", text_color=MUTED,
+            border_width=1, border_color=LINE, command=self._toggle_script_path)
+        self.script_path_btn.pack(side="left", padx=(0, 6))
 
         self.script_status = ctk.CTkLabel(bar, text="未运行", font=f(11), text_color=DIM)
         self.script_status.pack(side="right")
@@ -1539,9 +1546,28 @@ class App(ctk.CTk):
             fg_color="#101720", hover_color="#2b1620", text_color=MUTED,
             border_width=1, border_color=LINE, command=self._script_stop)
         self.script_stop_btn.pack(side="left")
+        ctk.CTkButton(bar2, text="失败截图", width=76, height=32, corner_radius=8, font=f(11),
+                      fg_color="#101720", hover_color="#1b2431", text_color=MUTED,
+                      border_width=1, border_color=LINE,
+                      command=self._open_fail_snapshot).pack(side="left", padx=(6, 0))
 
         self.script_hotkey_hint = ctk.CTkLabel(bar2, text="", font=f(10), text_color=DIM)
         self.script_hotkey_hint.pack(side="left", padx=(10, 0))
+
+        # ---- 脚本真实保存路径条：默认收起，点「查看路径」插到循环栏上面 ----
+        self.script_bar2 = bar2
+        self.script_path_row = ctk.CTkFrame(top, fg_color=PANEL2, corner_radius=7,
+                                            border_width=1, border_color=LINE)
+        ctk.CTkLabel(self.script_path_row, text="保存路径", font=f(11),
+                     text_color=DIM).pack(side="left", padx=(10, 8), pady=6)
+        self.script_path_label = ctk.CTkLabel(self.script_path_row, text="尚未保存到本地",
+                                              font=f(11), text_color=MUTED, anchor="w")
+        self.script_path_label.pack(side="left", pady=6)
+        self.script_copy_btn = ctk.CTkButton(
+            self.script_path_row, text="复制完整路径", width=96, height=26, corner_radius=6,
+            font=f(11), fg_color=CARD, hover_color="#222c3a", text_color=MUTED,
+            border_width=1, border_color=LINE, command=self._copy_script_path)
+        self.script_copy_btn.pack(side="right", padx=(8, 8), pady=5)
 
         # ---------- 主体：左列表 / 右参数 ----------
         body = ctk.CTkFrame(page, fg_color="transparent")
@@ -1563,8 +1589,9 @@ class App(ctk.CTk):
 
         add_bar = ctk.CTkFrame(left, fg_color="transparent")
         add_bar.pack(fill="x", padx=14, pady=(6, 2))
+        # 类型表从 STEP_TYPES 来，别再手写一份——手写的那份漏过「持续按键」和「无条件跳转」
         self.step_type_menu = ctk.CTkOptionMenu(
-            add_bar, values=["找图", "找色", "点击", "按键", "等待", "条件跳转"],
+            add_bar, values=list(script_module.STEP_TYPES.values()),
             width=110, height=28, corner_radius=7, font=f(11),
             fg_color=CARD, button_color=CARD, button_hover_color="#222c3a",
             dropdown_fg_color=PANEL2, text_color=TEXT, dropdown_font=f(11))
@@ -1636,7 +1663,7 @@ class App(ctk.CTk):
                               "color": WARN})
                 canvas.set_mode("point", "在画面上点一下 = 改点击位置")
             else:
-                canvas.set_mode("view", "点的是「上一步命中点」")
+                canvas.set_mode("view", "点的是「上一步命中框」里的锚点，锚点/偏移在右边调")
         elif kind in ("find_pic", "find_color"):
             canvas.set_mode("roi", "拖框圈识别区域")
         else:
@@ -1735,6 +1762,7 @@ class App(ctk.CTk):
         self.script_loop_mode.set("指定轮数" if str(loop.get("mode")) == "count" else "一直重复")
         self._set_entry(self.script_loop_count, loop.get("count", 1))
         self._set_entry(self.script_loop_interval, loop.get("interval_ms", 2000))
+        self._refresh_script_path()
 
     def _sync_script_loop(self):
         if not hasattr(self, "script_loop_mode"):
@@ -1771,6 +1799,7 @@ class App(ctk.CTk):
         self.script_path = path
         self._refresh_script_files()
         self.script_select.set(name)
+        self._refresh_script_path()
         self._log(f"脚本已保存：{os.path.basename(path)}（{len(self.script['steps'])} 步）")
 
     def _script_delete(self):
@@ -1854,6 +1883,47 @@ class App(ctk.CTk):
             return
         self._log(f"已导出：{path}")
 
+    # ---- 查看保存路径（v1.6.4）----
+    def _toggle_script_path(self):
+        row = getattr(self, "script_path_row", None)
+        if row is None:
+            return
+        if row.winfo_manager():
+            row.pack_forget()
+            self.script_path_btn.configure(text="查看路径")
+            return
+        self._refresh_script_path()
+        row.pack(fill="x", padx=14, pady=(0, 6), before=self.script_bar2)
+        self.script_path_btn.configure(text="收起路径")
+
+    def _refresh_script_path(self):
+        """路径只认 self.script_path —— 它就是保存 / 导入真正写下去的那个文件。"""
+        label = getattr(self, "script_path_label", None)
+        if label is None:
+            return
+        path = self.script_path if (self.script_path and os.path.exists(self.script_path)) else ""
+        self._script_path_full = path
+        if not path:
+            label.configure(text="尚未保存到本地", text_color=MUTED)
+            self.script_copy_btn.configure(state="disabled")
+            return
+        label.configure(text=script_module.elide_path(path), text_color=TEXT)
+        self.script_copy_btn.configure(state="normal")
+
+    def _copy_script_path(self):
+        path = getattr(self, "_script_path_full", "") or ""
+        if not path:
+            self._log("尚未保存到本地，没有可复制的路径")
+            return
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(path)
+            self.update_idletasks()
+        except Exception as exc:
+            self._log(f"复制失败：{exc}")
+            return
+        self._log(f"已复制脚本路径：{path}")
+
     # ------------------------------------------------------------------
     # 脚本：步骤列表
     # ------------------------------------------------------------------
@@ -1872,7 +1942,7 @@ class App(ctk.CTk):
                   "click": ("#2fd6b0", "#0f2a25"), "key": ("#ffb020", "#2a210f"),
                   "burst": ("#ff8a3d", "#2a1a0f"),
                   "wait": ("#8a97ac", "#1a2129"), "if": ("#ff7a90", "#2a141a"),
-                  "goto": ("#e05cff", "#241030")}
+                  "goto": ("#e05cff", "#241030"), "branch": ("#4ad6ff", "#0f2530")}
         for index, step in enumerate(steps):
             kind = step.get("type", "")
             accent, bg = colors.get(kind, (MUTED, CARD))
@@ -2102,9 +2172,9 @@ class App(ctk.CTk):
             self._drag_after_id = None
 
     def _remap_jump_targets(self, before: list, after: list) -> int:
-        """步骤顺序/数量变了之后，把 if 的 goto 和 goto 的 target 换算成新序号。
+        """步骤顺序/数量变了之后，把 if 的 goto、goto 的 target、分支的步号换算成新序号。
 
-        这两个字段存的是 1-based 步序号。重排或删除后不换算的话，跳转会落到别的
+        这些字段存的是 1-based 步序号。重排或删除后不换算的话，跳转会落到别的
         步骤上，脚本逻辑就断了；换算之后仍然指向原来那一步，行为不变。
         目标步骤被删掉时退到它原来的位置（离它最近的那一步），不至于跳到不存在的地方。
         """
@@ -2117,25 +2187,35 @@ class App(ctk.CTk):
             at = pos.get(id(step))
             order.append(at if at is not None else None)
         last = len(after) - 1
-        fixed = 0
-        for step in after:
-            kind = step.get("type")
-            key = "goto" if kind == "if" else ("target" if kind == "goto" else None)
-            if not key:
-                continue
+
+        def remap(container: dict, key: str) -> int:
             try:
-                old = int(step.get(key, 0))
+                old = int(container.get(key, 0))
             except (TypeError, ValueError):
-                continue
+                return 0
             if not 1 <= old <= n:
-                continue
+                return 0
             new_at = order[old - 1]
             if new_at is None:
                 new_at = min(old - 1, last)
             new = new_at + 1
-            if new != old:
-                step[key] = new
-                fixed += 1
+            if new == old:
+                return 0
+            container[key] = new
+            return 1
+
+        fixed = 0
+        for step in after:
+            kind = step.get("type")
+            if kind == "branch":
+                fixed += remap(step, "else_goto")
+                for case in step.get("cases") or []:
+                    if isinstance(case, dict):
+                        fixed += remap(case, "goto")
+                continue
+            key = "goto" if kind == "if" else ("target" if kind == "goto" else None)
+            if key:
+                fixed += remap(step, key)
         return fixed
 
     def _restore_step_color(self, item: dict):
@@ -2204,6 +2284,19 @@ class App(ctk.CTk):
         self._render_step_form()
         self._log(f"已添加步骤：{label}")
 
+    def _open_fail_snapshot(self):
+        """打开最近一张失败截图；旁边那份同名 json 里有当时的分数和参数。"""
+        path = script_module.latest_fail_snapshot()
+        if not path:
+            self._log("还没有失败截图：步骤真失败过才会存，位置是 logs/fail/")
+            return
+        try:
+            os.startfile(path)          # noqa: S606 - 打开本地自己生成的 png
+        except OSError as exc:
+            self._log(f"打不开截图：{exc}")
+            return
+        self._log(f"失败截图：{os.path.basename(path)}")
+
     # ------------------------------------------------------------------
     # 脚本：参数表单
     # ------------------------------------------------------------------
@@ -2215,6 +2308,9 @@ class App(ctk.CTk):
         self.form_maps = {}
         self._form_roi = None
         self._form_templates = []
+        self.branch_rows = []
+        self._branch_model_dirty = False
+        self.jump_hint = None
 
         steps = self.script.get("steps", [])
         if not (0 <= self.selected_step < len(steps)):
@@ -2261,13 +2357,26 @@ class App(ctk.CTk):
                              justify="left").pack(fill="x", padx=(108, 6), pady=(0, 4))
             else:
                 ctk.CTkLabel(self.step_form,
-                             text="说明：点上一步「找图/找色」命中的中心点，前面必须有一个找图或找色步骤",
+                             text="说明：点上一步「找图/找色」命中的框，具体点框里哪一点由下面的锚点和偏移决定",
                              font=f(10), text_color=DIM, anchor="w", wraplength=330,
                              justify="left").pack(fill="x", padx=(108, 6), pady=(0, 4))
             self._form_field_option("button", "鼠标按键",
                                     {"left": "左键", "right": "右键", "middle": "中键"},
                                     step.get("button", "left"))
             self._form_field_number("hold_ms", "按住时长 ms", step.get("hold_ms", 60), 20, 5000)
+            if step.get("target", "last_match") == "last_match":
+                self._form_field_number("anchor_x", "锚点 X（0~1）", step.get("anchor_x", 0.5), 0, 1)
+                self._form_field_number("anchor_y", "锚点 Y（0~1）", step.get("anchor_y", 0.5), 0, 1)
+                self._form_field_number("dx_pct", "按宽偏 %", step.get("dx_pct", 0), -2, 2)
+                self._form_field_number("dy_pct", "按高偏 %", step.get("dy_pct", 0), -2, 2)
+                self._form_field_number("dx_px", "按像素偏 X", step.get("dx_px", 0), -2000, 2000)
+                self._form_field_number("dy_px", "按像素偏 Y", step.get("dy_px", 0), -2000, 2000)
+                ctk.CTkLabel(self.step_form,
+                             text=("说明：锚点 0.5 / 0.5 = 框正中心（不填就是老行为）；"
+                                   "「按宽/高偏 %」相对框的宽高算，0.1 = 10%；"
+                                   "像素偏移最后叠加，负数是往左/往上"),
+                             font=f(10), text_color=DIM, anchor="w", wraplength=330,
+                             justify="left").pack(fill="x", padx=(108, 6), pady=(0, 4))
         elif kind == "key":
             self._form_field_hotkey("key", "按键", step.get("key", "e"))
             self._form_field_number("hold_ms", "按住时长 ms", step.get("hold_ms", 60), 10, 5000)
@@ -2301,10 +2410,21 @@ class App(ctk.CTk):
                                     {"found": "上次找图/找色命中", "not_found": "上次找图/找色没命中"},
                                     step.get("cond", "found"))
             self._form_field_number("goto", "跳到第几步", step.get("goto", 1), 1, 999)
+            self._form_jump_hint()
         elif kind == "goto":
             self._form_field_number("target", "跳到第几步", step.get("target", 1), 1, 999)
+            self._form_jump_hint()
             ctk.CTkLabel(self.step_form,
                          text="说明：不判条件，走到这一步直接跳。用来把流程接回开头，防止顺序跌进下一步",
+                         font=f(10), text_color=DIM, anchor="w", wraplength=330,
+                         justify="left").pack(fill="x", padx=(108, 6), pady=(0, 4))
+        elif kind == "branch":
+            self._form_field_number("timeout_ms", "等多久走 else", step.get("timeout_ms", 8000), 0, 600000)
+            self._form_field_number("else_goto", "都没中跳到第几步", step.get("else_goto", 1), 1, 999)
+            self._form_branch_cases(step)
+            ctk.CTkLabel(self.step_form,
+                         text=("说明：每轮从上到下试一遍，谁先命中就跳到它的步号；"
+                               "全部没中、且等够了上面的时长，就跳到「都没中」那一步"),
                          font=f(10), text_color=DIM, anchor="w", wraplength=330,
                          justify="left").pack(fill="x", padx=(108, 6), pady=(0, 4))
 
@@ -2314,6 +2434,14 @@ class App(ctk.CTk):
                                 {"skip": "跳过继续", "retry": "重试", "pause": "暂停等我处理"},
                                 step.get("on_fail", "skip"))
         self._form_field_number("retry", "重试次数", step.get("retry", 2), 1, 20)
+        self._form_field_option("snapshot", "失败存截图",
+                                {"auto": "自动（探测步骤不存）", "always": "总是存", "off": "不存"},
+                                step.get("snapshot", "auto"))
+        ctk.CTkLabel(self.step_form,
+                     text=("说明：「自动」只跳过那种「后面紧跟一个条件跳转」的找图/找色——"
+                           "没找到本来就是流程的一部分，存了全是噪声"),
+                     font=f(10), text_color=DIM, anchor="w", wraplength=330,
+                     justify="left").pack(fill="x", padx=(108, 6), pady=(0, 4))
 
         ctk.CTkButton(self.step_form, text="保存脚本", height=34, corner_radius=8, font=f(12, "bold"),
                       fg_color=ACCENT, hover_color=ACCENT_HOVER, text_color="#04201a",
@@ -2342,6 +2470,24 @@ class App(ctk.CTk):
         if hint:
             ctk.CTkLabel(self.step_form, text=hint, font=f(10), text_color=DIM,
                          anchor="w").pack(fill="x", padx=(108, 6))
+
+    def _form_jump_hint(self):
+        """跳转目标越界时的红色提示（条件跳转 / 无条件跳转共用同一块地方）。"""
+        self.jump_hint = ctk.CTkLabel(self.step_form, text="", font=f(10), text_color="#ff7a90",
+                                      anchor="w", wraplength=330, justify="left")
+        self.jump_hint.pack(fill="x", padx=(108, 6), pady=(0, 4))
+        self._refresh_jump_hint()
+
+    def _refresh_jump_hint(self):
+        """参数一改就重算一次：目标步号不存在时立刻标红，不用等运行才发现。"""
+        label = getattr(self, "jump_hint", None)
+        if label is None:
+            return
+        steps = self.script.get("steps", [])
+        if not (0 <= self.selected_step < len(steps)):
+            return
+        text = script_module.jump_target_warning(steps[self.selected_step], len(steps))
+        label.configure(text=("⚠ " + text) if text else "")
 
     def _form_field_number(self, key: str, label: str, value, low=None, high=None, width: int = 100):
         row = self._form_row(label)
@@ -2541,6 +2687,80 @@ class App(ctk.CTk):
                       border_width=1, border_color="#2e4a6b", command=capture).pack(side="right")
         refresh_label()
 
+    # ---- 多分支：一行一个「找哪张图 → 跳到第几步」----
+    def _form_branch_cases(self, step: dict):
+        cases = [c for c in (step.get("cases") or []) if isinstance(c, dict)]
+        if not cases:
+            cases = [{"templates": [], "roi": None, "threshold": 0.88, "goto": 1}]
+            step["cases"] = cases
+
+        folder = os.path.join(cfg_module.BASE_DIR, "templates")
+        names = (sorted(n for n in os.listdir(folder) if n.lower().endswith(".png"))
+                 if os.path.isdir(folder) else [])
+        values = ["未选模板"] + names
+
+        self._form_row("分支")
+        box = ctk.CTkFrame(self.step_form, fg_color="transparent")
+        box.pack(fill="x", padx=6, pady=2)
+
+        for index, case in enumerate(cases):
+            row = ctk.CTkFrame(box, fg_color=CARD, corner_radius=7)
+            row.pack(fill="x", pady=3)
+            tpls = [t for t in (case.get("templates") or []) if t]
+            current = os.path.basename(tpls[0]) if tpls else "未选模板"
+            menu = ctk.CTkOptionMenu(row, values=values, width=150, height=26,
+                                     corner_radius=6, font=f(11), fg_color="#101720",
+                                     button_color="#101720", button_hover_color="#182231",
+                                     dropdown_fg_color=PANEL2, text_color=TEXT,
+                                     dropdown_font=f(11))
+            menu.pack(side="left", padx=(6, 4), pady=4)
+            menu.set(current if current in values else "未选模板")
+            menu.configure(command=lambda _v: self._collect_form_into_step(light=True))
+
+            entry = self._entry(row, str(int(case.get("goto", 1) or 1)), 46)
+            entry.pack(side="left")
+            entry.bind("<KeyRelease>", lambda _e: self._collect_form_into_step(light=True))
+            ctk.CTkLabel(row, text="步", font=f(10), text_color=DIM).pack(side="left", padx=(3, 4))
+
+            ctk.CTkButton(row, text="✕", width=24, height=24, corner_radius=6, font=f(10),
+                          fg_color="transparent", hover_color="#222c3a", text_color=DIM,
+                          command=lambda i=index: self._drop_branch_case(i)
+                          ).pack(side="right", padx=(0, 6))
+            self.branch_rows.append({"menu": menu, "goto": entry})
+
+        ctk.CTkButton(box, text="＋ 加一个分支", height=26, corner_radius=7, font=f(11),
+                      fg_color="#101720", hover_color="#182231", text_color=MUTED,
+                      border_width=1, border_color=LINE,
+                      command=self._add_branch_case).pack(fill="x", pady=(4, 0))
+        self._branch_model_dirty = False      # 行和模型已经对齐了
+
+    def _add_branch_case(self):
+        self._collect_form_into_step()
+        steps = self.script.get("steps", [])
+        if not (0 <= self.selected_step < len(steps)):
+            return
+        step = steps[self.selected_step]
+        step.setdefault("cases", []).append(
+            {"templates": [], "roi": None, "threshold": 0.88, "goto": 1})
+        self._branch_model_dirty = True
+        # 延迟重建：正处在按钮自己的回调里，先销毁自己的控件容易出怪问题
+        self.after(30, self._render_step_form)
+
+    def _drop_branch_case(self, index: int):
+        self._collect_form_into_step()
+        steps = self.script.get("steps", [])
+        if not (0 <= self.selected_step < len(steps)):
+            return
+        cases = steps[self.selected_step].get("cases") or []
+        if not (0 <= index < len(cases)):
+            return
+        if len(cases) <= 1:
+            self._log("至少留一个分支；不想用就换个步骤类型")
+            return
+        cases.pop(index)
+        self._branch_model_dirty = True
+        self.after(30, self._render_step_form)
+
     def _form_roi_picker(self):
         row = self._form_row("识别区域")
         label = ctk.CTkLabel(row, text="", font=f(11), text_color=MUTED, anchor="w")
@@ -2636,12 +2856,42 @@ class App(ctk.CTk):
                        else None)
         if step.get("type") == "find_pic":
             step["templates"] = list(self._form_templates)
+        if step.get("type") == "branch":
+            step["cases"] = self._collect_branch_cases(step)
 
         if light:
             for item in getattr(self, "step_rows", []):
                 if item["index"] == self.selected_step:
                     item["summary"].configure(text=script_module.step_summary(step))
                     break
+        self._refresh_jump_hint()
+
+    def _collect_branch_cases(self, step: dict) -> list:
+        """把分支行上的「模板下拉 + 步号输入」写回 cases。
+
+        原有 case 里的 roi / threshold 界面没露出来（需要手改 json），
+        这里按序号保留，别因为点了一下界面就被抹掉。
+        """
+        rows = getattr(self, "branch_rows", []) or []
+        if not rows:
+            return [c for c in (step.get("cases") or []) if isinstance(c, dict)]
+        old = [c for c in (step.get("cases") or []) if isinstance(c, dict)]
+        if getattr(self, "_branch_model_dirty", False) and len(rows) != len(old):
+            # 刚加/刚删过分支，但行还没重建（重建是延迟的）。
+            # 这时候按旧行数回写会把刚加的那条冲掉、或者把刚删的又写回来，直接用模型。
+            return list(old)
+        cases = []
+        for index, row in enumerate(rows):
+            base = dict(old[index]) if index < len(old) else {"roi": None, "threshold": 0.88}
+            name = row["menu"].get()
+            base["templates"] = [] if name == "未选模板" else [f"templates/{name}"]
+            try:
+                goto = int(float(str(row["goto"].get()).strip() or 1))
+            except ValueError:
+                goto = int(base.get("goto", 1) or 1)
+            base["goto"] = max(1, goto)
+            cases.append(base)
+        return cases
 
     # ------------------------------------------------------------------
     # 脚本：运行控制

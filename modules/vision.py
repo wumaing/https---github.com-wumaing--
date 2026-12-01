@@ -415,6 +415,18 @@ def find_color(image: np.ndarray, colors, tolerance: int = 12,
     return result
 
 
+def fit_width(image: np.ndarray, max_width: int = 1280) -> np.ndarray:
+    """把图按比例缩到不超过 max_width 宽；用来存失败现场，别让一张 PNG 五兆。"""
+    if image is None or image.size == 0:
+        return image
+    height, width = image.shape[:2]
+    if width <= 0 or max_width <= 0 or width <= max_width:
+        return image
+    scale = max_width / float(width)
+    return cv2.resize(image, (max_width, max(1, int(round(height * scale)))),
+                      interpolation=cv2.INTER_AREA)
+
+
 def frame_diff(prev: np.ndarray, cur: np.ndarray) -> float:
     """
     两帧的平均灰度差（0~255）。

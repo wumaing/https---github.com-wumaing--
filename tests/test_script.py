@@ -25,12 +25,14 @@ def test_new_id_max_plus_one(ids, expected):
 @pytest.mark.parametrize("kind,required", [
     ("find_pic", {"templates", "roi", "threshold", "scales", "timeout_ms"}),
     ("find_color", {"colors", "tolerance", "mode", "min_ratio", "roi"}),
-    ("click", {"target", "x", "y", "button", "hold_ms"}),
+    ("click", {"target", "x", "y", "button", "hold_ms",
+               "anchor_x", "anchor_y", "dx_pct", "dy_pct", "dx_px", "dy_px"}),
     ("key", {"key", "hold_ms", "repeat", "interval_ms"}),
     ("burst", {"keys", "duration_ms", "interval_ms", "hold_ms"}),
     ("wait", {"mode", "ms", "stable_ms", "timeout_ms", "diff"}),
     ("if", {"cond", "goto"}),
     ("goto", {"target"}),
+    ("branch", {"timeout_ms", "cases", "else_goto"}),
 ])
 def test_default_step_has_required_fields(kind, required):
     step = script_module.default_step(kind)
