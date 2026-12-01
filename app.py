@@ -279,15 +279,12 @@ class App(ctk.CTk):
         self.script_paths: dict[str, str] = {}
         self.selected_step = -1
         self.step_rows: list[dict] = []
-        # 步骤列表拖动排序（v1.6.4：按下 + 移动 4px 即拖，不再长按等待）
+        # 步骤列表拖动排序（v1.6.5：按住 4px 即拖，只显示插入线，不再有跟随浮层）
         self._drag_src = -1
         self._drag_active = False
         self._press_pos = (0, 0)
-        self._drag_offset = (0, 0)
         self._drop_index = 0
-        self._drag_ghost = None        # 跟随鼠标的半透明浮层（Toplevel）
-        self._drag_placeholder = None  # 盖住原行的"空位"块
-        self._drag_line = None         # 浮动的插入线（压在浮层上面，保证看得见）
+        self._drag_line = None         # 唯一的插入线（Toplevel，横跨列表，位于行间缝隙）
         self._auto_scroll_id = None    # 自动滚动的 after 句柄
         self._auto_scroll_dir = 0
         self.form_widgets: dict = {}
@@ -1958,14 +1955,8 @@ class App(ctk.CTk):
                                height=54, border_width=1, border_color="#1c2634")
             row.pack(fill="x", pady=3, padx=2)
 
-            # 拖动排序的插入指示：行顶 / 行底各留一条 2px 透明线，拖动到附近时点亮。
-            # 用行内预留的线，而不是另外插一个控件——滚动容器里临时插控件位置不可靠。
-            top_line = ctk.CTkFrame(row, height=3, fg_color=CARD, corner_radius=0)
-            top_line.pack(side="top", fill="x")
-            # 底线必须紧跟顶线 pack：放在行尾会被 expand 的摘要吃掉剩余宽度，
-            # 只画出短短一截，看起来像条幽灵线。
-            bottom_line = ctk.CTkFrame(row, height=3, fg_color=CARD, corner_radius=0)
-            bottom_line.pack(side="bottom", fill="x")
+            # v1.6.5：行内不再预留插入线控件。拖动时只由 _drag_line 在行间缝隙画一条线，
+            # 行本身保持原样（不空位、不高亮、不重排），视觉上只有"将要插入的位置"在动。
 
             stripe = ctk.CTkFrame(row, width=5, height=40, fg_color="transparent", corner_radius=2)
             stripe.pack(side="left", padx=(4, 0))
@@ -2009,8 +2000,7 @@ class App(ctk.CTk):
                               command=command).pack(side="right", padx=1)
 
             item = {"frame": row, "summary": summary, "result": result, "num": num,
-                    "badge": badge, "stripe": stripe, "thumb": thumb_widget, "index": index,
-                    "top_line": top_line, "bottom_line": bottom_line}
+                    "badge": badge, "stripe": stripe, "thumb": thumb_widget, "index": index}
             self.step_rows.append(item)
             self._bind_step_row(item, index)
         self._highlight_step(self.selected_step)
@@ -2026,11 +2016,13 @@ class App(ctk.CTk):
             widget.bind("<Enter>", lambda _e, it=item: self._on_step_enter(it))
             widget.bind("<Leave>", lambda _e, it=item: self._on_step_leave(it))
 
-    # ---- 步骤列表：拖动排序（v1.6.4：按住即拖、随意插入）----
+    # ---- 步骤列表：拖动排序（v1.6.5：按住即拖，只用插入线提示落点）----
     # 按下不动 = 单击选中；按下后位移超过 4px = 立刻开始拖动，不再长按等待。
+    # 拖动过程中没有任何跟手元素：行不动、不空位、不重排，只有一条青线在行间跳。
     DRAG_START_PX = 4        # 位移超过这个值就认定"想拖"，防手抖
     DRAG_EDGE_PX = 42        # 指针离列表上下边缘这么近就开始自动滚动
     AUTO_SCROLL_MS = 40
+    DRAG_LINE_H = 3          # 插入线高度：等于行间距（行 pady=3），细到不遮字
 
     def _on_step_press(self, event, index: int):
         # 按下先不选中：等松手确认没移动再选。
@@ -2050,7 +2042,7 @@ class App(ctk.CTk):
             self._begin_drag(self._drag_src)
             if not self._drag_active:
                 return
-        self._move_ghost(event.x_root, event.y_root)
+        # 只更新插入线和自动滚动：不移动任何控件，列表画面保持静止
         self._update_drop_index(event.y_root)
         self._update_auto_scroll(event.y_root)
 
@@ -2077,99 +2069,23 @@ class App(ctk.CTk):
             return
         self._restore_step_color(item)
 
-    # ---- 浮层 / 空位 / 自动滚动 ----
+    # ---- 插入线 / 自动滚动 ----
 
     def _begin_drag(self, index: int):
         if not (0 <= index < len(self.step_rows)):
             return
-        item = self.step_rows[index]
-        frame = item["frame"]
         self._drag_active = True
         self._drop_index = index
-        # 记下指针在行内的相对位置，浮层才会"从手指底下"跟出来，而不是跳到左上角
-        self._drag_offset = (self._press_pos[0] - frame.winfo_rootx(),
-                             self._press_pos[1] - frame.winfo_rooty())
-        self._make_ghost(item, max(120, frame.winfo_width()), max(30, frame.winfo_height()))
-        self._make_placeholder(item)
-        self._move_ghost(*self._press_pos)
+        # 只点亮插入线，源行原样留在原位（不做空位、不做浮层）
         self._mark_drop_target(index)
-        self._log(f"正在拖动第 {index + 1} 步：挪到高亮线处松手")
-
-    def _make_ghost(self, item: dict, width: int, height: int):
-        """半透明浮层：把这一行的序号 / 类型 / 摘要复制一份跟着鼠标走。
-
-        Tk 的普通控件做不了半透明，这里用一个 overrideredirect 的 Toplevel 加 -alpha
-        模拟；不复制右边的三个按钮——拖动时用不到，复制了反而容易点错。
-        """
-        try:
-            ghost = ctk.CTkToplevel(self)
-            ghost.withdraw()
-            ghost.overrideredirect(True)
-            try:
-                ghost.attributes("-topmost", True)
-                ghost.attributes("-alpha", 0.88)
-            except Exception:
-                pass
-            ghost.configure(fg_color=CARD)
-            inner = ctk.CTkFrame(ghost, fg_color=CARD, corner_radius=9,
-                                 border_width=1, border_color=ACCENT)
-            inner.pack(fill="both", expand=True)
-            ctk.CTkLabel(inner, text=item["num"].cget("text"), font=f(11, "bold"),
-                         text_color=DIM, width=28).pack(side="left", padx=(10, 4))
-            badge = item["badge"]
-            ctk.CTkLabel(inner, text=badge.cget("text"), font=f(10, "bold"),
-                         text_color=badge.cget("text_color"), fg_color=badge.cget("fg_color"),
-                         corner_radius=5, width=52, height=20).pack(side="left", padx=(0, 8))
-            ctk.CTkLabel(inner, text=item["summary"].cget("text"), font=f(11),
-                         text_color="#c6d3e6", anchor="w").pack(side="left", fill="x",
-                                                               expand=True, padx=(0, 10))
-            ghost.geometry(f"{width}x{height}+{self._press_pos[0]}+{self._press_pos[1]}")
-            ghost.deiconify()
-            self._drag_ghost = ghost
-        except Exception as exc:
-            # 浮层只是视觉提示，建不出来也照样能拖
-            self._drag_ghost = None
-            self._log(f"拖动浮层创建失败（不影响排序）：{exc}")
-
-    def _move_ghost(self, pointer_x: int, pointer_y: int):
-        ghost = self._drag_ghost
-        if ghost is None:
-            return
-        try:
-            ghost.geometry(f"+{int(pointer_x - self._drag_offset[0])}"
-                           f"+{int(pointer_y - self._drag_offset[1])}")
-        except Exception:
-            pass
-
-    def _make_placeholder(self, item: dict):
-        """原位置留空：盖一块和列表底色一致的板子。
-
-        行本身不挪、不 pack_forget —— 滚动容器里重排布局会丢 pack 参数（v1.6.2 踩过）。
-        """
-        try:
-            holder = ctk.CTkFrame(item["frame"], fg_color=PANEL2, corner_radius=9,
-                                  border_width=1, border_color="#141b25")
-            holder.place(relx=0, rely=0, relwidth=1, relheight=1)
-            # 插入线是行的子控件，别被空位板挡住（插到自己原位时还要看得见）
-            for key in ("top_line", "bottom_line"):
-                line = item.get(key)
-                if line is not None:
-                    line.lift()
-            self._drag_placeholder = holder
-        except Exception:
-            self._drag_placeholder = None
-
-    def _destroy_ghost(self):
-        ghost, self._drag_ghost = self._drag_ghost, None
-        if ghost is None:
-            return
-        try:
-            ghost.destroy()
-        except Exception:
-            pass
+        self._log(f"正在拖动第 {index + 1} 步：拖到青色插入线处松手")
 
     def _ensure_drag_line(self):
-        """独立的插入线窗口：浮层会盖住目标行，行内的线看不见，所以再来一条压在最上面。"""
+        """唯一的插入线窗口（overrideredirect Toplevel，横跨列表宽度）。
+
+        v1.6.5 之后没有跟手浮层了，这条线是拖动过程中**唯一**的视觉反馈：
+        它画在行与行之间的缝隙里，不压住任何步骤文字。
+        """
         if self._drag_line is not None:
             return
         try:
@@ -2185,6 +2101,24 @@ class App(ctk.CTk):
         except Exception:
             self._drag_line = None
 
+    @staticmethod
+    def _insert_line_y(tops: list[int], bottoms: list[int], at: int,
+                       top: int, bottom: int, height: int = 3) -> int:
+        """算出插入线的屏幕 y。
+
+        at 是 0..n 的插入位置（"插到第 at 行之前"）。线要落在**行间缝隙**里：
+        - 插到中间/开头：贴在第 at 行的上沿往上让出 height，正好占满 3px 的 pady 缝；
+        - 插到末尾：紧接最后一行下沿；
+        最后夹在列表可视区内，避免拖到边缘时线跑出容器。
+        """
+        if not tops:
+            return max(top, min(top, bottom))
+        if at >= len(tops):
+            y = bottoms[-1]
+        else:
+            y = tops[max(0, at)] - height
+        return max(top, min(y, max(top, bottom - height)))
+
     def _update_drag_line(self, at: int):
         self._ensure_drag_line()
         line = self._drag_line
@@ -2196,15 +2130,13 @@ class App(ctk.CTk):
             top = self.step_list.winfo_rooty()
             width = max(40, self.step_list.winfo_width())
             bottom = top + self.step_list.winfo_height()
-            if at >= len(rows):
-                frame = rows[-1]["frame"]
-                y = frame.winfo_rooty() + frame.winfo_height() - 2
-            else:
-                y = rows[max(0, at)]["frame"].winfo_rooty() - 1
-            y = max(top, min(y, bottom - 3))
-            line.geometry(f"{width}x3+{left}+{y}")
+            tops = [item["frame"].winfo_rooty() for item in rows]
+            bottoms = [item["frame"].winfo_rooty() + item["frame"].winfo_height()
+                       for item in rows]
+            y = self._insert_line_y(tops, bottoms, at, top, bottom, self.DRAG_LINE_H)
+            line.geometry(f"{width}x{self.DRAG_LINE_H}+{left}+{y}")
             line.deiconify()
-            line.lift()          # 比浮层晚建、再 lift 一次，保证不被浮层挡住
+            line.lift()          # 保证盖在滚动容器边框之上，但不影响行内文字
         except Exception:
             pass
 
@@ -2214,16 +2146,6 @@ class App(ctk.CTk):
             return
         try:
             line.destroy()
-        except Exception:
-            pass
-
-    def _destroy_placeholder(self):
-        holder, self._drag_placeholder = self._drag_placeholder, None
-        if holder is None:
-            return
-        try:
-            if holder.winfo_exists():
-                holder.destroy()
         except Exception:
             pass
 
@@ -2281,40 +2203,12 @@ class App(ctk.CTk):
             self._auto_scroll_id = None
 
     def _mark_drop_target(self, at: int):
-        """点亮插入位置。
+        """点亮插入位置：只移动那一根插入线，行本身一律不动。
 
-        每行内部预留了行顶 / 行底两条线，这里只改颜色，不插控件也不重排，
-        所以不会受滚动容器布局的影响：插到某行之前就点亮那一行的顶线，插到末尾就
-        点亮最后一行的底线。被拖的那一行由空位板盖住，这里不再额外压暗。
+        v1.6.5 起不再有"原位空位块 / 行内双线 / 跟手浮层"三套视觉，
+        拖动时列表是静止的，用户只看到一条青线在缝隙间上下跳。
         """
-        rows = self.step_rows
-        if not rows:
-            return
-        for i, item in enumerate(rows):
-            # 熄灭用行底色（实色）而不是 transparent：CTkFrame 设成 transparent 时
-            # 不再重绘底色，之前画的青色会残留在画布上，出现"幽灵线"。
-            item["top_line"].configure(fg_color=CARD)
-            item["bottom_line"].configure(fg_color=CARD)
-            if i == self.selected_step:
-                item["frame"].configure(fg_color=CARD, border_width=1, border_color="#2a5a4f")
-            else:
-                item["frame"].configure(fg_color=CARD, border_width=1, border_color="#1c2634")
-        if at >= len(rows):
-            rows[-1]["bottom_line"].configure(fg_color=ACCENT)
-        else:
-            rows[max(0, at)]["top_line"].configure(fg_color=ACCENT)
         self._update_drag_line(at)
-
-    def _clear_drop_mark(self):
-        for item in getattr(self, "step_rows", []):
-            for key in ("top_line", "bottom_line"):
-                line = item.get(key)
-                if line is not None:
-                    try:
-                        line.configure(fg_color=CARD)
-                    except Exception:
-                        pass
-            item["frame"].configure(fg_color=CARD)
 
     def _update_drop_index(self, pointer_y: int):
         if not self._drag_active or not self.step_rows:
@@ -2365,9 +2259,6 @@ class App(ctk.CTk):
     def _cleanup_drag(self):
         self._stop_auto_scroll()
         self._destroy_drag_line()
-        self._destroy_ghost()
-        self._destroy_placeholder()
-        self._clear_drop_mark()
         self._drag_active = False
         for item in getattr(self, "step_rows", []):
             try:
