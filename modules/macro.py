@@ -259,14 +259,14 @@ class Player(threading.Thread):
         self.on_round = on_round
         # 目标窗口跑到后台时：pause = 原地等，continue = 照打
         self.on_window_lost = "continue" if str(on_window_lost).lower() == "continue" else "pause"
-        self._stop = threading.Event()
+        self._stop_evt = threading.Event()
         self._pause = threading.Event()
         self.rounds_done = 0
         self.events_done = 0
 
     # ------------------------------------------------------------------
     def stop(self) -> None:
-        self._stop.set()
+        self._stop_evt.set()
 
     def toggle_pause(self) -> None:
         if self._pause.is_set():
@@ -280,10 +280,10 @@ class Player(threading.Thread):
 
     def _wait_until(self, deadline: float) -> bool:
         while True:
-            if self._stop.is_set():
+            if self._stop_evt.is_set():
                 return False
             while self._pause.is_set():
-                if self._stop.is_set():
+                if self._stop_evt.is_set():
                     return False
                 time.sleep(0.05)
             remain = deadline - time.perf_counter()
@@ -359,7 +359,7 @@ class Player(threading.Thread):
                           "" if self.repeat == 0 else f"，共 {self.repeat} 轮")
 
         try:
-            while not self._stop.is_set():
+            while not self._stop_evt.is_set():
                 base = time.perf_counter()
                 for event in events:
                     if not self._wait_until(base + (event.get("t", 0) / 1000.0) / self.speed):
@@ -412,7 +412,7 @@ class Player(threading.Thread):
             return True
         if self.log:
             self.log.warning("目标窗口不在前台，回放已暂停（切回去会自动继续；急停键随时可用）")
-        while not self._stop.is_set():
+        while not self._stop_evt.is_set():
             if window.is_foreground(hwnd):
                 if self.log:
                     self.log.info("目标窗口回到前台，继续回放")

@@ -114,6 +114,10 @@ DEFAULT_CONFIG = {
         "speed": 1.0,
         # 回放时目标窗口不在前台怎么办：pause（默认，原地等） / continue（照打）
         "on_window_lost": "pause",
+        # 界面轮询间隔（毫秒）：越大越省 CPU、界面越顺滑，但状态/统计刷新会稍慢
+        "poll_interval_ms": 200,
+        # 点右上角 × 的行为：exit = 真正退出并停止所有任务；minimize = 最小化到任务栏，后台继续运行
+        "close_action": "exit",
     },
     "hotkeys": {
         # 各功能的全局热键，填 keyboard 库支持的写法：f9 / ctrl+shift+q 等

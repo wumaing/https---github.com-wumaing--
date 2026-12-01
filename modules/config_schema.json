@@ -84,7 +84,9 @@
         "repeat": {"type": "integer", "minimum": 0, "maximum": 100000},
         "round_wait_ms": {"type": "integer", "minimum": 0, "maximum": 3600000},
         "speed": {"type": "number", "minimum": 0.06, "maximum": 15},
-        "on_window_lost": {"type": "string", "enum": ["pause", "continue"]}
+        "on_window_lost": {"type": "string", "enum": ["pause", "continue"]},
+        "poll_interval_ms": {"type": "integer", "minimum": 50, "maximum": 2000},
+        "close_action": {"type": "string", "enum": ["exit", "minimize"]}
       }
     },
     "hotkeys": {

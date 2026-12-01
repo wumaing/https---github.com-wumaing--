@@ -296,6 +296,10 @@ class App(ctk.CTk):
 
         self.log_queue: queue.Queue = queue.Queue()
         self.ui_events: queue.Queue = queue.Queue()   # 后台线程 → 界面的安全通道
+
+        # 轮询 UI 刷新的脏检查缓存：只有值真变了才 configure，避免每 150ms 无条件重绘导致卡顿
+        self._ui_last: dict = {}
+        self._poll_interval_ms = 200   # 运行时可被设置页覆盖
         self.skill_rows: list[dict] = []
         self.slider_widgets: dict[str, tuple[ctk.CTkSlider, ctk.CTkLabel]] = {}
         self.switch_widgets: dict[str, ctk.CTkSwitch] = {}
@@ -3198,6 +3202,24 @@ class App(ctk.CTk):
         self.set_entries["speed"] = self._entry(row, "1.0", 110)
         self.set_entries["speed"].pack(side="left")
 
+        # ---- 性能 / 界面 ----
+        card = self._card(left_col)
+        card.pack(fill="x", pady=(0, 10))
+        self._card_header(card, "性能 / 界面", "界面卡顿在这里调")
+        body = ctk.CTkFrame(card, fg_color="transparent")
+        body.pack(fill="x", padx=16, pady=(8, 12))
+
+        row = self._field_row(body, "状态刷新间隔", "毫秒，越大越省 CPU、界面越顺滑")
+        self.set_entries["poll_interval_ms"] = self._entry(row, "200", 110)
+        self.set_entries["poll_interval_ms"].pack(side="left")
+
+        row = self._field_row(body, "点 × 的行为", "最小化 = 收到任务栏，后台继续运行")
+        self.close_action_menu = ctk.CTkOptionMenu(
+            row, values=["真正退出", "最小化到任务栏"], width=170, height=30,
+            corner_radius=7, font=f(12), fg_color="#0f151d", button_color="#1b2330",
+            button_hover_color="#26303f", text_color=TEXT, dropdown_font=f(12))
+        self.close_action_menu.pack(side="left")
+
     # ==================================================================
     # 技能行
     # ==================================================================
@@ -3429,6 +3451,14 @@ class App(ctk.CTk):
             self._set_entry(entry, _hk_compact(cfg.get("hotkeys", {}).get(key, "")))
         self._sync_chip_text()
 
+        # 性能 / 界面：状态刷新间隔 + 点 × 行为
+        poll = int(settings.get("poll_interval_ms", 200))
+        if "poll_interval_ms" in self.set_entries:
+            self._set_entry(self.set_entries["poll_interval_ms"], poll)
+        self._poll_interval_ms = max(50, min(2000, poll))
+        close_action = settings.get("close_action", "exit")
+        self.close_action_menu.set("最小化到任务栏" if close_action == "minimize" else "真正退出")
+
     def _record_skill_key(self, widget):
         """技能键只能绑一个键：录到组合键时只取主键，不让人以为 Ctrl+Z 能用。"""
         def done(combo):
@@ -3519,6 +3549,8 @@ class App(ctk.CTk):
         cfg["settings"]["round_wait_ms"] = self._num(self.set_entries["round_wait_ms"], 0, int, 0, 600000)
         cfg["settings"]["speed"] = round(self._num(self.set_entries["speed"], 1.0, float, 0.06, 15.0), 2)
         cfg["settings"]["instant_move"] = bool(self.set_switches["instant_move"].get())
+        cfg["settings"]["poll_interval_ms"] = self._num(self.set_entries["poll_interval_ms"], 200, int, 50, 2000)
+        cfg["settings"]["close_action"] = "minimize" if self.close_action_menu.get() == "最小化到任务栏" else "exit"
         cfg["settings"]["record_flags"] = {
             "keyboard": bool(self.set_switches["rec_keyboard"].get()),
             "mouse_click": bool(self.set_switches["rec_mouse_click"].get()),
@@ -3799,9 +3831,19 @@ class App(ctk.CTk):
             stats = self.engine.stats
             elapsed = time.time() - stats["started_at"]
             minutes, seconds = divmod(int(elapsed), 60)
-            self.stat_values["runtime"].configure(text=f"{minutes}分{seconds:02d}秒")
-            self.stat_values["rounds"].configure(text=f"{stats['entry_clicks']}局")
-            self.stat_values["presses"].configure(text=f"{stats['skill_presses']}次")
+            runtime = f"{minutes}分{seconds:02d}秒"
+            rounds = f"{stats['entry_clicks']}局"
+            presses = f"{stats['skill_presses']}次"
+            # 脏检查：值没变就不碰控件，减少无谓重绘
+            if self._ui_last.get("runtime") != runtime:
+                self.stat_values["runtime"].configure(text=runtime)
+                self._ui_last["runtime"] = runtime
+            if self._ui_last.get("rounds") != rounds:
+                self.stat_values["rounds"].configure(text=rounds)
+                self._ui_last["rounds"] = rounds
+            if self._ui_last.get("presses") != presses:
+                self.stat_values["presses"].configure(text=presses)
+                self._ui_last["presses"] = presses
             if self.pause_event.is_set():
                 self.status_label.configure(text="已暂停", text_color=WARN)
                 self.status_dot.configure(text_color=WARN)
@@ -3817,10 +3859,16 @@ class App(ctk.CTk):
             count = self.clicker.stats.get("count", 0)
             started = self.clicker.stats.get("started_at") or time.time()
             elapsed = max(0.001, time.time() - started)
-            self.ck_stats["count"].configure(text=str(count))
+            if self._ui_last.get("ck_count") != count:
+                self.ck_stats["count"].configure(text=str(count))
+                self._ui_last["ck_count"] = count
             minutes, seconds = divmod(int(elapsed), 60)
-            self.ck_stats["elapsed"].configure(text=f"{minutes:02d}:{seconds:02d}")
-            self.ck_stats["rate"].configure(text=f"{count / elapsed:.0f}")
+            # 时长和速率每 500ms 才刷新一次，避免高频 string 分配
+            now_ms = int(time.time() * 1000)
+            if now_ms - self._ui_last.get("ck_ts", 0) >= 500:
+                self.ck_stats["elapsed"].configure(text=f"{minutes:02d}:{seconds:02d}")
+                self.ck_stats["rate"].configure(text=f"{count / elapsed:.0f}")
+                self._ui_last["ck_ts"] = now_ms
         elif self.ck_banner.cget("text").startswith("■"):
             # 走到这里 = 不是手动停的（手动停当场就刷了），说明是次数/时长到点自动收工
             reason = self.clicker.stats.get("stop_reason", "")
@@ -3836,7 +3884,7 @@ class App(ctk.CTk):
             self.macro_play_btn.configure(text="▶  回放选中宏（F11）", fg_color="#17352e", text_color=ACCENT)
             self.macro_status.configure(text="回放已结束", text_color=DIM)
 
-        self.after(150, self._poll)
+        self.after(self._poll_interval_ms, self._poll)
 
     # ==================================================================
     # 日志
@@ -3953,11 +4001,22 @@ class App(ctk.CTk):
     # ------------------------------------------------------------------
     def _on_close(self):
         """
-        关窗口前必须做的事：停线程、松开鼠标键盘。
+        点右上角 × 时按配置分流：
 
-        不做的话，宏回放到一半点关闭，被按下没抬起的键会一直卡在系统里，
-        只能靠物理拔键盘或者再按一次才能解开。
+        - close_action = "exit"：真正退出，停线程、松按键、销毁窗口；
+        - close_action = "minimize"：只最小化到任务栏，后台任务照常跑，
+          点任务栏图标即可恢复（不碰任何线程/按键，避免误停挂机）。
         """
+        try:
+            close_action = (self.cfg.get("settings", {}) or {}).get("close_action", "exit")
+        except Exception:
+            close_action = "exit"
+
+        if close_action == "minimize":
+            self.iconify()
+            self._log("已最小化到任务栏，后台继续运行（点任务栏图标恢复）")
+            return
+
         self._log("正在关闭：停止所有任务并释放按键")
         try:
             self._stop_all_backend()
