@@ -45,8 +45,10 @@ STEP_TYPES = {
     "find_color": "找色",
     "click": "点击",
     "key": "按键",
+    "burst": "持续按键",
     "wait": "等待",
     "if": "条件跳转",
+    "goto": "无条件跳转",
 }
 
 FAIL_POLICIES = {"retry": "重试", "skip": "跳过", "pause": "暂停"}
@@ -80,11 +82,16 @@ def default_step(kind: str, steps: list[dict] | None = None) -> dict:
                      "button": "left", "hold_ms": 60})
     elif kind == "key":
         base.update({"key": "e", "hold_ms": 60, "repeat": 1, "interval_ms": 80})
+    elif kind == "burst":
+        base.update({"keys": ["right", "e"], "duration_ms": 35000,
+                     "interval_ms": 1000, "hold_ms": 60})
     elif kind == "wait":
         base.update({"mode": "fixed", "ms": 1000, "stable_ms": 300,
                      "timeout_ms": 15000, "diff": 8})
     elif kind == "if":
         base.update({"cond": "found", "goto": sid + 1})
+    elif kind == "goto":
+        base.update({"target": sid + 1})
     return base
 
 
@@ -107,6 +114,10 @@ def step_summary(step: dict) -> str:
         return f"{where}  {({'left': '左键', 'right': '右键', 'middle': '中键'}).get(step.get('button', 'left'), '左键')}  按住{int(step.get('hold_ms', 60))}ms"
     if kind == "key":
         return f"{str(step.get('key', '')).upper()}  按住{int(step.get('hold_ms', 60))}ms × {int(step.get('repeat', 1))}"
+    if kind == "burst":
+        names = "、".join(str(k).upper() for k in step.get("keys", [])) or "未设按键"
+        return (f"{names}  每{int(step.get('interval_ms', 1000))}ms 一轮，"
+                f"持续{int(step.get('duration_ms', 0)) / 1000:.1f}秒")
     if kind == "wait":
         if step.get("mode") == "stable":
             return f"等画面稳定 {int(step.get('stable_ms', 300))}ms（上限{int(step.get('timeout_ms', 15000))}ms）"
@@ -114,6 +125,8 @@ def step_summary(step: dict) -> str:
     if kind == "if":
         cond = "上次找图/找色命中" if step.get("cond") == "found" else "上次找图/找色没命中"
         return f"{cond} → 跳到第 {int(step.get('goto', 0))} 步"
+    if kind == "goto":
+        return f"直接跳到第 {int(step.get('target', 0))} 步"
     return kind or "未知"
 
 
@@ -212,7 +225,7 @@ class ScriptRunner(threading.Thread):
                         break
                     step = self.steps[index]
                     ok = self._exec_index(index)
-                    if step.get("type") == "if" and ok and self._last_goto_used:
+                    if step.get("type") in ("if", "goto") and ok and self._last_goto_used:
                         target = self._goto_index
                         self._last_goto_used = False
                         if 0 <= target < len(self.steps):
@@ -266,10 +279,14 @@ class ScriptRunner(threading.Thread):
                 result = self._do_click(step)
             elif kind == "key":
                 result = self._do_key(step)
+            elif kind == "burst":
+                result = self._do_burst(step)
             elif kind == "wait":
                 result = self._do_wait(step)
             elif kind == "if":
                 result = self._do_if(step)
+            elif kind == "goto":
+                result = self._do_goto(step)
             else:
                 result = StepResult(ok=False, message=f"未知步骤类型 {kind}")
         except Exception as exc:
@@ -431,8 +448,20 @@ class ScriptRunner(threading.Thread):
 
         sx, sy = self._to_screen(x, y)
         hold = max(20, int(step.get("hold_ms", self.settings.get("press_ms", 60))))
-        inputs.click_atomic(sx, sy, button=str(step.get("button", "left")), hold_ms=hold)
-        return StepResult(ok=True, cx=x, cy=y, message=f"点击客户区({x},{y}) → 屏幕({sx},{sy})")
+        button = str(step.get("button", "left"))
+        if bool(step.get("atomic", False)):
+            # 一次性注入（移动+按下同一批）：全屏独占游戏用来防光标被拉回。
+            # 但游戏 UI 需要一帧刷新 hover，太快反而点空，所以默认不用它。
+            inputs.click_atomic(sx, sy, button=button, hold_ms=hold)
+            return StepResult(ok=True, cx=x, cy=y,
+                              message=f"点击客户区({x},{y}) → 屏幕({sx},{sy}) [一次注入]")
+        # 默认：先把光标稳稳放到位，等界面刷新一帧，再原地按下去。
+        settle = max(0, int(step.get("settle_ms", 120)))
+        inputs.move_to(sx, sy)
+        self._sleep(settle / 1000.0)
+        inputs.mouse_press(button, hold_ms=hold)
+        return StepResult(ok=True, cx=x, cy=y,
+                          message=f"点击客户区({x},{y}) → 屏幕({sx},{sy}) [定位{settle}ms后按{button}]")
 
     def _do_key(self, step: dict) -> StepResult:
         key = str(step.get("key", "")).strip()
@@ -450,6 +479,46 @@ class ScriptRunner(threading.Thread):
             if index < repeat - 1 and gap:
                 self._sleep(gap)
         return StepResult(ok=True, message=f"按键 {key.upper()} × {repeat}")
+
+    def _do_burst(self, step: dict) -> StepResult:
+        """持续一段时间，每 interval_ms 把 keys 里的键轮流按一遍。
+
+        给"技能持续 35 秒、期间一直输出"这种场景用；不能一次按住 35 秒，
+        那样中间的右键/E 根本插不进去。
+        """
+        keys = [str(k).strip() for k in step.get("keys", []) if str(k).strip()]
+        if not keys:
+            return StepResult(ok=False, message="没设按键")
+        duration = max(0, int(step.get("duration_ms", 5000)))
+        interval = max(50, int(step.get("interval_ms", 1000)))
+        hold = max(10, int(step.get("hold_ms", self.settings.get("press_ms", 60))))
+
+        end = time.perf_counter() + duration / 1000.0
+        rounds = 0
+        taps = 0
+        while time.perf_counter() < end:
+            if self.stop_event.is_set():
+                break
+            self._wait_while_paused()
+            if not self._ensure_window():
+                return StepResult(ok=False, message="窗口不在前台，已中断")
+            for key in keys:
+                if self.stop_event.is_set():
+                    break
+                inputs.press(key, hold_ms=hold)
+                taps += 1
+            rounds += 1
+            remain = end - time.perf_counter()
+            if remain <= 0:
+                break
+            self._sleep(min(interval / 1000.0, remain))
+        names = "/".join(k.upper() for k in keys)
+        return StepResult(ok=True, message=f"{names} 持续{duration / 1000:.1f}秒，{rounds}轮共{taps}次")
+
+    def _do_goto(self, step: dict) -> StepResult:
+        self._last_goto_used = True
+        self._goto_index = int(step.get("target", 0)) - 1
+        return StepResult(ok=True, message=f"跳到第 {step.get('target')} 步")
 
     def _do_wait(self, step: dict) -> StepResult:
         if str(step.get("mode", "fixed")) == "stable":

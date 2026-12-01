@@ -118,6 +118,8 @@ DEFAULT_CONFIG = {
     "hotkeys": {
         # 各功能的全局热键，填 keyboard 库支持的写法：f9 / ctrl+shift+q 等
         "clicker_toggle": "f9",
+        # 图色脚本的快捷启停：按一下开始跑，再按一下停（不用切回界面）
+        "script_toggle": "f8",
         "macro_record": "f10",
         "macro_play": "f11",
         "pause_resume": "f7",

@@ -109,6 +109,12 @@ _VK_SPECIAL = {
     "-": 0xBD, "=": 0xBB, "[": 0xDB, "]": 0xDD, "\\": 0xDC,
     ";": 0xBA, "'": 0xDE, ",": 0xBC, ".": 0xBE, "/": 0xBF, "`": 0xC0,
 }
+# 键名写成这些时按鼠标键处理：原地按下，不移动光标（游戏里"按右键"就是这种）
+_MOUSE_BUTTON_ALIASES = {
+    "mouse_left": "left", "lmb": "left",
+    "mouse_right": "right", "rmb": "right",
+    "mouse_middle": "middle", "mmb": "middle",
+}
 # 小键盘 0~9
 for _i in range(10):
     _VK_SPECIAL[f"num{_i}"] = 0x60 + _i
@@ -170,7 +176,14 @@ def key_up(name: str) -> None:
 
 
 def press(name: str, hold_ms: int = 60) -> None:
-    """按一次键：按下 -> 保持 hold_ms 毫秒 -> 抬起。保持时长模拟真实手指，别设成 0。"""
+    """按一次键：按下 -> 保持 hold_ms 毫秒 -> 抬起。保持时长模拟真实手指，别设成 0。
+
+    名字写成 mouse_right / rmb 之类时按鼠标键处理（原地按，不移动光标）。
+    """
+    alias = _MOUSE_BUTTON_ALIASES.get(str(name).strip().lower())
+    if alias:
+        mouse_press(alias, hold_ms)
+        return
     key_down(name)
     if hold_ms > 0:
         time.sleep(hold_ms / 1000.0)
@@ -243,6 +256,44 @@ def click_atomic(x: int, y: int, button: str = "left", hold_ms: int = 45) -> Non
     up_inp = INPUT(type=INPUT_MOUSE)
     up_inp.mi = MOUSEINPUT(nx, ny, 0, up, 0, 0)
     _send(up_inp)
+
+
+def click_relative(dx: int, dy: int, button: str = "left", hold_ms: int = 45) -> None:
+    """相对位移后再点击：raw input 游戏专用。
+
+    这类游戏每帧会把系统光标拉回自己锁定的位置，所以绝对定位（click_atomic 里的
+    MOUSEEVENTF_ABSOLUTE）经常"识别到了却点不动"。相对位移不会：游戏本身就是靠
+    相对增量算自己的光标的，把同一个增量喂给它，它自己的光标就走到按钮上了。
+    """
+    down, up = {
+        "left": (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+        "right": (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+        "middle": (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+    }[button]
+    if dx or dy:
+        _mouse_flags(MOUSEEVENTF_MOVE, dx, dy)
+        time.sleep(0.03)          # 留一帧给游戏应用位移、刷新 hover 状态
+    _mouse_flags(down)
+    if hold_ms > 0:
+        time.sleep(hold_ms / 1000.0)
+    _mouse_flags(up)
+
+
+def mouse_press(button: str = "left", hold_ms: int = 45) -> None:
+    """原地按一下鼠标键，**不移动光标**。
+
+    游戏用 Raw Input 接管鼠标时，SendInput 的移动事件会被当成视角转动，
+    所以"按右键瞄准/近战"只能走这条路径，不能借用 click_atomic。
+    """
+    down, up = {
+        "left": (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+        "right": (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+        "middle": (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+    }[button]
+    _mouse_flags(down)
+    if hold_ms > 0:
+        time.sleep(hold_ms / 1000.0)
+    _mouse_flags(up)
 
 
 def move_to(x: int, y: int) -> None:

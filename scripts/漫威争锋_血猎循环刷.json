@@ -1,0 +1,218 @@
+{
+  "version": 1,
+  "name": "漫威争锋_血猎循环刷",
+  "window": "",
+  "loop": {
+    "mode": "infinite",
+    "count": 1,
+    "interval_ms": 150
+  },
+  "steps": [
+    {
+      "id": 1,
+      "type": "find_pic",
+      "templates": [
+        "templates/mr_again.png"
+      ],
+      "roi": [
+        1800,
+        1280,
+        2560,
+        1520
+      ],
+      "threshold": 0.85,
+      "scales": [
+        1.0
+      ],
+      "timeout_ms": 400,
+      "on_fail": "skip",
+      "retry": 1
+    },
+    {
+      "id": 2,
+      "type": "if",
+      "cond": "not_found",
+      "goto": 6,
+      "on_fail": "skip",
+      "retry": 1
+    },
+    {
+      "id": 3,
+      "type": "click",
+      "target": "last_match",
+      "x": 0,
+      "y": 0,
+      "button": "left",
+      "hold_ms": 80,
+      "settle_ms": 120,
+      "on_fail": "skip",
+      "retry": 2
+    },
+    {
+      "id": 4,
+      "type": "wait",
+      "mode": "fixed",
+      "ms": 9000,
+      "on_fail": "skip",
+      "retry": 1
+    },
+    {
+      "id": 5,
+      "type": "goto",
+      "target": 1,
+      "on_fail": "skip",
+      "retry": 1
+    },
+    {
+      "id": 6,
+      "type": "find_pic",
+      "templates": [
+        "templates/mr_victory.png"
+      ],
+      "roi": [
+        0,
+        0,
+        460,
+        210
+      ],
+      "threshold": 0.88,
+      "scales": [
+        1.0
+      ],
+      "timeout_ms": 400,
+      "on_fail": "skip",
+      "retry": 1
+    },
+    {
+      "id": 7,
+      "type": "if",
+      "cond": "not_found",
+      "goto": 11,
+      "on_fail": "skip",
+      "retry": 1
+    },
+    {
+      "id": 8,
+      "type": "key",
+      "key": "space",
+      "hold_ms": 3000,
+      "repeat": 1,
+      "interval_ms": 80,
+      "on_fail": "skip",
+      "retry": 1
+    },
+    {
+      "id": 9,
+      "type": "wait",
+      "mode": "fixed",
+      "ms": 2000,
+      "on_fail": "skip",
+      "retry": 1
+    },
+    {
+      "id": 10,
+      "type": "goto",
+      "target": 1,
+      "on_fail": "skip",
+      "retry": 1
+    },
+    {
+      "id": 11,
+      "type": "find_pic",
+      "templates": [
+        "templates/mr_start_btn.png"
+      ],
+      "roi": [
+        2000,
+        1150,
+        2560,
+        1500
+      ],
+      "threshold": 0.88,
+      "scales": [
+        1.0
+      ],
+      "timeout_ms": 400,
+      "on_fail": "skip",
+      "retry": 1
+    },
+    {
+      "id": 12,
+      "type": "if",
+      "cond": "not_found",
+      "goto": 16,
+      "on_fail": "skip",
+      "retry": 1
+    },
+    {
+      "id": 13,
+      "type": "click",
+      "target": "last_match",
+      "x": 0,
+      "y": 0,
+      "button": "left",
+      "hold_ms": 80,
+      "settle_ms": 120,
+      "on_fail": "skip",
+      "retry": 2
+    },
+    {
+      "id": 14,
+      "type": "wait",
+      "mode": "fixed",
+      "ms": 10000,
+      "on_fail": "skip",
+      "retry": 1
+    },
+    {
+      "id": 15,
+      "type": "goto",
+      "target": 1,
+      "on_fail": "skip",
+      "retry": 1
+    },
+    {
+      "id": 16,
+      "type": "key",
+      "key": "f",
+      "hold_ms": 80,
+      "repeat": 1,
+      "interval_ms": 80,
+      "on_fail": "skip",
+      "retry": 1
+    },
+    {
+      "id": 17,
+      "type": "wait",
+      "mode": "fixed",
+      "ms": 35000,
+      "on_fail": "skip",
+      "retry": 1
+    },
+    {
+      "id": 18,
+      "type": "key",
+      "key": "e",
+      "hold_ms": 80,
+      "repeat": 1,
+      "interval_ms": 80,
+      "on_fail": "skip",
+      "retry": 1
+    },
+    {
+      "id": 19,
+      "type": "wait",
+      "mode": "fixed",
+      "ms": 10000,
+      "on_fail": "skip",
+      "retry": 1
+    },
+    {
+      "id": 20,
+      "type": "goto",
+      "target": 1,
+      "on_fail": "skip",
+      "retry": 1
+    }
+  ]
+}

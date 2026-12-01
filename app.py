@@ -36,6 +36,7 @@ except Exception:
 
 import customtkinter as ctk
 from PIL import Image
+from tkinter import filedialog
 
 try:
     import keyboard          # 全局热键与热键录制都靠它
@@ -72,10 +73,10 @@ AUTO_WINDOW = "自动（当前前台窗口）"
 TEMPLATE_LABELS = {"start_btn": "开始游戏", "replay_btn": "再来一次"}
 
 PAGES = [
-    ("hang", "智能挂机"),
-    ("clicker", "连点连摁"),
-    ("macro", "宏录制"),
+    ("clicker", "连点连按"),
     ("script", "图色脚本"),
+    ("macro", "宏录制"),
+    ("hang", "智能挂机"),
     ("settings", "设置"),
 ]
 
@@ -131,10 +132,20 @@ def _abs_template(path: str) -> str:
 # ---------------------------------------------------------------------------
 _HK_ORDER = ("ctrl", "alt", "shift", "win")
 _HK_LABEL = {"ctrl": "Ctrl", "alt": "Alt", "shift": "Shift", "win": "Win"}
+# 脚本里的「按键」支持鼠标键，录制条上也给三个鼠标按钮
+_HK_MOUSE_LABEL = {"mouse_left": "鼠标左键", "mouse_right": "鼠标右键", "mouse_middle": "鼠标中键"}
+_HK_MOUSE_ALIAS = {
+    "lmb": "mouse_left", "left button": "mouse_left", "mouse left": "mouse_left",
+    "rmb": "mouse_right", "right button": "mouse_right", "mouse right": "mouse_right",
+    "mmb": "mouse_middle", "middle button": "mouse_middle", "mouse middle": "mouse_middle",
+}
 
 
 def _hk_key_text(key: str) -> str:
     """单个键的展示文字：字母数字大写，其余首字母大写（f9→F9，page up→Page Up）。"""
+    low = str(key).lower()
+    if low in _HK_MOUSE_LABEL:
+        return _HK_MOUSE_LABEL[low]
     if len(key) == 1:
         return key.upper()
     return " ".join(word.capitalize() for word in key.split())
@@ -173,6 +184,19 @@ def _hk_normalize(text: str) -> str:
     mods = [p for p in _HK_ORDER if p in parts]
     key = parts[-1] if parts[-1] not in _HK_ORDER else ""
     return "+".join(mods + ([key] if key else ""))
+
+
+def _hk_from_display(text: str) -> str:
+    """把界面上看到的展示串（含中文的「鼠标右键」）转回存储格式。
+
+    存储格式是 inputs 模块认的那套：e / space / f9 / ctrl+shift+z / mouse_right。
+    """
+    raw = str(text or "").strip()
+    if not raw or raw in ("未设置", "—"):
+        return ""
+    reverse = {v: k for k, v in _HK_MOUSE_LABEL.items()}
+    parts = [reverse.get(p.strip(), p.strip()) for p in raw.replace("，", ",").split("+") if p.strip()]
+    return "+".join(parts).lower().replace(" ", "")
 
 
 _HK_PLAIN_SPECIAL = {
@@ -283,7 +307,7 @@ class App(ctk.CTk):
         self._build_page_script()
         self._build_page_settings()
         self._build_hotkey_overlay()    # 热键录制提示条，浮在所有内容之上
-        self._show_page("hang")
+        self._show_page("clicker")
 
         # 启动页：游戏助手.exe --page=script 可以直接进某一页（给快捷方式 / 自检用）
         start_page = ""
@@ -368,7 +392,7 @@ class App(ctk.CTk):
                      corner_radius=9, width=40, height=20).pack(side="left")
 
         # 右侧：热键胶囊（点一下就能改，改成录制式）
-        for key in ("emergency_stop", "macro_play", "macro_record", "clicker_toggle"):
+        for key in ("emergency_stop", "macro_play", "script_toggle", "macro_record", "clicker_toggle"):
             chip = ctk.CTkFrame(top, fg_color=PANEL2, corner_radius=9, border_width=1, border_color=LINE)
             chip.pack(side="right", padx=(8, 0))
             key_label = ctk.CTkLabel(chip, text="F9", font=f(9, "bold"), text_color=TEXT,
@@ -442,6 +466,7 @@ class App(ctk.CTk):
     def _sync_chip_text(self):
         texts = {
             "clicker_toggle": "连点",
+            "script_toggle": "脚本",
             "macro_record": "录制",
             "macro_play": "回放",
             "emergency_stop": "急停",
@@ -452,6 +477,11 @@ class App(ctk.CTk):
         if hasattr(self, "ck_shortcut_labels"):
             for key, label in self.ck_shortcut_labels.items():
                 label.configure(text=_hk_compact(self.cfg.get("hotkeys", {}).get(key, "")))
+        if hasattr(self, "script_hotkey_hint"):
+            combo = _hk_compact(self.cfg.get("hotkeys", {}).get("script_toggle", ""))
+            self.script_hotkey_hint.configure(
+                text=(f"热键 {combo} 启停" if combo else "热键未设置"),
+                text_color=(ACCENT if combo else DIM))
 
     # ==================================================================
     # 热键录制：点顶栏胶囊、设置页每行、连点页「录制新热键…」都走这里
@@ -462,6 +492,7 @@ class App(ctk.CTk):
     # ==================================================================
     _HK_NAMES = {
         "clicker_toggle": "连点启停键",
+        "script_toggle": "图色脚本启停键",
         "macro_record": "宏录制键",
         "macro_play": "宏回放键",
         "pause_resume": "挂机暂停 / 继续键",
@@ -478,7 +509,17 @@ class App(ctk.CTk):
         self.hk_value = ctk.CTkLabel(bar, text="等待按键…", font=f(24, "bold"), text_color=ACCENT)
         self.hk_value.grid(row=1, column=0, pady=(2, 0))
         self.hk_hint = ctk.CTkLabel(bar, text="", font=f(10), text_color=DIM)
-        self.hk_hint.grid(row=2, column=0, pady=(2, 14))
+        self.hk_hint.grid(row=2, column=0, pady=(2, 6))
+        # 脚本里的「按键」可以填鼠标键，键盘钩子抓不到鼠标，就单给三个按钮
+        self.hk_mouse_row = ctk.CTkFrame(bar, fg_color="transparent")
+        self.hk_mouse_row.grid(row=3, column=0, pady=(0, 12))
+        for text, name in (("鼠标左键", "mouse_left"), ("鼠标右键", "mouse_right"),
+                           ("鼠标中键", "mouse_middle")):
+            ctk.CTkButton(self.hk_mouse_row, text=text, width=84, height=26, corner_radius=7,
+                          font=f(11), fg_color="#17222f", hover_color="#1e2c3d",
+                          text_color="#6fa4ff", border_width=1, border_color="#2e4a6b",
+                          command=lambda n=name: self._hk_pick_mouse(n)).pack(side="left", padx=4)
+        self.hk_mouse_row.grid_remove()
         self.hk_overlay = bar
         self._hk_recording = None
         self._hk_mods = set()
@@ -487,13 +528,18 @@ class App(ctk.CTk):
         self._hk_commit_id = None
         self._hk_hook = None
         self._hk_queue = queue.Queue()
+        self._hk_callback = None
 
-    def _start_hotkey_record(self, target: str):
+    def _start_hotkey_record(self, target: str, on_done=None, title: str = "",
+                             current_text: str = "", allow_mouse: bool = False):
         """进入录制态：挂一个键盘钩子听真实按键，同时把全局热键摘掉。
 
         为什么不用 Tk 的 <KeyPress>：Windows 下单独按 Shift 根本不会派发
         KeyPress 事件，没法实现"单按 Shift 显示 Shift +"。钩子能拿到每一次
         按下/松开，包括修饰键、包括游戏窗口有焦点的时候。
+
+        传 on_done 时录到的组合交给它（脚本步骤的按键就走这条路），
+        不传就按老规矩写进配置的热键表。
         """
         if self._hk_recording:
             return
@@ -521,19 +567,25 @@ class App(ctk.CTk):
         self._hk_pending = ""
         self._hk_poll_id = None
         self._hk_commit_id = None
+        self._hk_callback = on_done
         self._hk_queue = queue.Queue()
         try:
             self._hk_hook = keyboard.hook(self._hk_on_global)
         except Exception as exc:
             self._hk_hook = None
             self._hk_recording = None
+            self._hk_callback = None
             self._log(f"键盘钩子没挂上：{exc}")
             return
 
-        current = _hk_compact(self.cfg.get("hotkeys", {}).get(target, "")) or "未设置"
-        self.hk_title.configure(text=f"录「{self._HK_NAMES.get(target, target)}」　现在是 {current}")
+        current = current_text or (_hk_compact(self.cfg.get("hotkeys", {}).get(target, "")) or "未设置")
+        self.hk_title.configure(text=f"录「{title or self._HK_NAMES.get(target, target)}」　现在是 {current}")
         self.hk_value.configure(text="等待按键…", text_color=ACCENT)
         self.hk_hint.configure(text="只按 Shift / Ctrl / Alt 不算数 · Esc 取消", text_color=DIM)
+        if allow_mouse:
+            self.hk_mouse_row.grid()
+        else:
+            self.hk_mouse_row.grid_remove()
         self.hk_overlay.place(relx=0.5, rely=0.82, anchor="s")
         self.hk_overlay.lift()
         self._hk_poll()
@@ -616,8 +668,23 @@ class App(ctk.CTk):
             return
         mods = [m for m in _HK_ORDER if m in self._hk_mods]
         combo = "+".join(mods + [key])
+        callback = self._hk_callback
         self._stop_hotkey_record(cancelled=False)
+        if callback is not None:
+            try:
+                callback(combo)
+            except Exception as exc:
+                self._log(f"写回按键失败：{exc}")
+            return
         self._apply_hotkey(target, combo)
+
+    def _hk_pick_mouse(self, name: str):
+        """录制条上的鼠标键按钮：键盘钩子抓不到鼠标，就手动选。"""
+        if not self._hk_recording:
+            return
+        self._hk_mods = set()
+        self._hk_pending = name
+        self._hk_commit()
 
     def _stop_hotkey_record(self, cancelled: bool = False):
         for timer in (self._hk_poll_id, self._hk_commit_id):
@@ -637,6 +704,11 @@ class App(ctk.CTk):
         self._hk_recording = None
         self._hk_mods = set()
         self._hk_pending = ""
+        self._hk_callback = None
+        try:
+            self.hk_mouse_row.grid_remove()
+        except Exception:
+            pass
         try:
             self.hk_overlay.place_forget()
         except Exception:
@@ -1411,6 +1483,8 @@ class App(ctk.CTk):
         for text, command, color in (
             ("新建", self._script_new, "#101720"),
             ("保存", self._script_save, "#17352e"),
+            ("导入", self._script_import, "#101720"),
+            ("导出", self._script_export, "#101720"),
             ("删除", self._script_delete, "#101720"),
         ):
             ctk.CTkButton(bar, text=text, width=58, height=30, corner_radius=7, font=f(12),
@@ -1459,6 +1533,9 @@ class App(ctk.CTk):
             fg_color="#101720", hover_color="#2b1620", text_color=MUTED,
             border_width=1, border_color=LINE, command=self._script_stop)
         self.script_stop_btn.pack(side="left")
+
+        self.script_hotkey_hint = ctk.CTkLabel(bar2, text="", font=f(10), text_color=DIM)
+        self.script_hotkey_hint.pack(side="left", padx=(10, 0))
 
         # ---------- 主体：左列表 / 右参数 ----------
         body = ctk.CTkFrame(page, fg_color="transparent")
@@ -1511,7 +1588,7 @@ class App(ctk.CTk):
         self.step_form = ctk.CTkScrollableFrame(right, fg_color="transparent")
         self.step_form.pack(fill="both", expand=True, padx=10, pady=(4, 10))
 
-        self._refresh_script_files()
+        self._refresh_script_files(autoload=True)
         self._render_step_form()
 
     # ------------------------------------------------------------------
@@ -1613,7 +1690,7 @@ class App(ctk.CTk):
     # ------------------------------------------------------------------
     # 脚本：文件与列表
     # ------------------------------------------------------------------
-    def _refresh_script_files(self):
+    def _refresh_script_files(self, autoload: bool = False):
         items = script_module.list_scripts()
         self.script_paths = {item["name"]: item["path"] for item in items}
         values = list(self.script_paths.keys()) or ["（新建脚本）"]
@@ -1625,6 +1702,9 @@ class App(ctk.CTk):
                 return
         if not self.script.get("steps"):
             self.script_select.set(values[0])
+            # 启动时自动打开最近用的那个：否则下拉框显示着脚本名、右边却空空如也
+            if autoload and items:
+                self._on_script_select(items[0]["name"])
 
     def _on_script_select(self, name: str):
         path = self.script_paths.get(name)
@@ -1703,6 +1783,71 @@ class App(ctk.CTk):
             self._render_step_form()
             self._refresh_script_files()
 
+    def _script_import(self):
+        """从任意位置导入一个脚本 JSON：复制进 scripts/ 并直接打开。"""
+        path = filedialog.askopenfilename(
+            title="选择要导入的脚本",
+            filetypes=[("脚本 JSON", "*.json"), ("所有文件", "*.*")])
+        if not path:
+            return
+        data = script_module.load_script(path)
+        if not isinstance(data, dict) or not isinstance(data.get("steps"), list):
+            self._log("导入失败：这不是合法脚本（要有一个 steps 列表）")
+            return
+        base_name = str(data.get("name") or os.path.splitext(os.path.basename(path))[0]).strip() or "导入的脚本"
+        existing = {item["name"] for item in script_module.list_scripts()}
+        name, index = base_name, 2
+        while name in existing:
+            name = f"{base_name} {index}"
+            index += 1
+        data["name"] = name
+        data.setdefault("version", 1)
+        data.setdefault("window", "")
+        data.setdefault("loop", {"mode": "infinite", "count": 1, "interval_ms": 2000})
+        safe = "".join(ch for ch in name if ch not in '\\/:*?"<>|').strip() or "脚本"
+        folder = script_module.script_dir()
+        target, index = os.path.join(folder, f"{safe}.json"), 2
+        while os.path.exists(target):
+            target = os.path.join(folder, f"{safe}_{index}.json")
+            index += 1
+        try:
+            script_module.save_script(data, target)
+        except Exception as exc:
+            self._log(f"导入失败：{exc}")
+            return
+        self._collect_form_into_step()
+        self.script_path, self.script = target, data
+        self.selected_step = -1
+        self._apply_script_to_header()
+        self._refresh_step_list()
+        self._render_step_form()
+        self._refresh_script_files()
+        self.script_select.set(name)
+        self._log(f"已导入脚本：{name}（{len(data.get('steps', []))} 步）")
+
+    def _script_export(self):
+        """把当前脚本另存一份到用户选的位置，方便发给别人或备份。"""
+        self._collect_form_into_step()
+        if not self.script.get("steps"):
+            self._log("当前没有步骤，没什么可导出的")
+            return
+        name = str(self.script.get("name") or "脚本")
+        name = self.script_name_entry.get().strip() or name
+        path = filedialog.asksaveasfilename(
+            title="导出脚本", defaultextension=".json",
+            initialfile=f"{name}.json",
+            filetypes=[("脚本 JSON", "*.json"), ("所有文件", "*.*")])
+        if not path:
+            return
+        self.script["name"] = name
+        self._sync_script_loop()
+        try:
+            script_module.save_script(self.script, path)
+        except Exception as exc:
+            self._log(f"导出失败：{exc}")
+            return
+        self._log(f"已导出：{path}")
+
     # ------------------------------------------------------------------
     # 脚本：步骤列表
     # ------------------------------------------------------------------
@@ -1719,7 +1864,9 @@ class App(ctk.CTk):
 
         colors = {"find_pic": ("#2f6fe4", "#0f1c30"), "find_color": ("#b472ff", "#1b1330"),
                   "click": ("#2fd6b0", "#0f2a25"), "key": ("#ffb020", "#2a210f"),
-                  "wait": ("#8a97ac", "#1a2129"), "if": ("#ff7a90", "#2a141a")}
+                  "burst": ("#ff8a3d", "#2a1a0f"),
+                  "wait": ("#8a97ac", "#1a2129"), "if": ("#ff7a90", "#2a141a"),
+                  "goto": ("#e05cff", "#241030")}
         for index, step in enumerate(steps):
             kind = step.get("type", "")
             accent, bg = colors.get(kind, (MUTED, CARD))
@@ -1901,10 +2048,19 @@ class App(ctk.CTk):
                                     step.get("button", "left"))
             self._form_field_number("hold_ms", "按住时长 ms", step.get("hold_ms", 60), 20, 5000)
         elif kind == "key":
-            self._form_field_text("key", "按键", step.get("key", "e"))
+            self._form_field_hotkey("key", "按键", step.get("key", "e"))
             self._form_field_number("hold_ms", "按住时长 ms", step.get("hold_ms", 60), 10, 5000)
             self._form_field_number("repeat", "连按次数", step.get("repeat", 1), 1, 200)
             self._form_field_number("interval_ms", "连按间隔 ms", step.get("interval_ms", 80), 0, 5000)
+        elif kind == "burst":
+            self._form_field_key_list("keys", "按键序列", step.get("keys", []))
+            self._form_field_number("duration_ms", "持续时长 ms", step.get("duration_ms", 35000), 100, 600000)
+            self._form_field_number("interval_ms", "每轮间隔 ms", step.get("interval_ms", 1000), 50, 60000)
+            self._form_field_number("hold_ms", "单次按住 ms", step.get("hold_ms", 60), 10, 5000)
+            ctk.CTkLabel(self.step_form,
+                         text="说明：一直按到时长结束，期间每隔 N 毫秒把上面的键各按一遍。适合技能持续期间持续输出",
+                         font=f(10), text_color=DIM, anchor="w", wraplength=330,
+                         justify="left").pack(fill="x", padx=(108, 6), pady=(0, 4))
         elif kind == "wait":
             self._form_field_option("mode", "等待方式",
                                     {"fixed": "固定等待", "stable": "等画面稳定"},
@@ -1924,6 +2080,12 @@ class App(ctk.CTk):
                                     {"found": "上次找图/找色命中", "not_found": "上次找图/找色没命中"},
                                     step.get("cond", "found"))
             self._form_field_number("goto", "跳到第几步", step.get("goto", 1), 1, 999)
+        elif kind == "goto":
+            self._form_field_number("target", "跳到第几步", step.get("target", 1), 1, 999)
+            ctk.CTkLabel(self.step_form,
+                         text="说明：不判条件，走到这一步直接跳。用来把流程接回开头，防止顺序跌进下一步",
+                         font=f(10), text_color=DIM, anchor="w", wraplength=330,
+                         justify="left").pack(fill="x", padx=(108, 6), pady=(0, 4))
 
         # 失败策略（所有步骤通用）
         ctk.CTkFrame(self.step_form, height=1, fg_color=LINE).pack(fill="x", padx=6, pady=10)
@@ -1988,6 +2150,61 @@ class App(ctk.CTk):
         self.form_widgets[key] = menu
         self.form_spec[key] = "option"
         self.form_maps[key] = reverse
+
+    # ---- 脚本步骤里的「按键」：一律只读 + 点一下录制，不让手打 ----
+    def _form_field_hotkey(self, key: str, label: str, value):
+        row = self._form_row(label)
+        shown = _hk_compact(str(value)) if value else "未设置"
+        entry = self._entry(row, shown, 132)
+        entry._hk_readonly = True
+        entry.configure(state="readonly")
+        entry.pack(side="left")
+        entry.bind("<Button-1>", lambda _e, k=key, w=entry: self._record_form_key(k, w))
+        ctk.CTkLabel(row, text="点一下录制", font=f(10), text_color=DIM).pack(side="left", padx=(6, 0))
+        self._form_clear_button(row, key, entry)
+        self.form_widgets[key] = entry
+        self.form_spec[key] = "hotkey"
+
+    def _form_field_key_list(self, key: str, label: str, values):
+        row = self._form_row(label)
+        values = [v for v in (values or []) if str(v).strip()]
+        shown = "，".join(_hk_compact(v) for v in values) if values else "未设置"
+        entry = self._entry(row, shown, 140)
+        entry._hk_readonly = True
+        entry.configure(state="readonly")
+        entry.pack(side="left")
+        entry.bind("<Button-1>", lambda _e, k=key, w=entry: self._append_form_key(k, w))
+        ctk.CTkLabel(row, text="点一下追加", font=f(10), text_color=DIM).pack(side="left", padx=(6, 0))
+        self._form_clear_button(row, key, entry)
+        self.form_widgets[key] = entry
+        self.form_spec[key] = "keylist"
+
+    def _form_clear_button(self, row, key: str, entry):
+        def clear():
+            self._set_entry(entry, "未设置")
+            self._collect_form_into_step()
+        ctk.CTkButton(row, text="清空", width=42, height=26, corner_radius=6, font=f(10),
+                      fg_color="#101720", hover_color="#2b1620", text_color=MUTED,
+                      border_width=1, border_color=LINE, command=clear).pack(side="left", padx=(4, 0))
+
+    def _record_form_key(self, key: str, widget):
+        def done(combo):
+            self._set_entry(widget, _hk_compact(combo))
+            self._collect_form_into_step()
+            self._log(f"这一步的按键录成 {_hk_compact(combo)}")
+        self._start_hotkey_record(key, on_done=done, title="这一步要按的键",
+                                  current_text=widget.get(), allow_mouse=True)
+
+    def _append_form_key(self, key: str, widget):
+        def done(combo):
+            text = widget.get()
+            parts = [] if text in ("", "未设置") else [p.strip() for p in text.replace("，", ",").split(",") if p.strip()]
+            parts.append(_hk_compact(combo))
+            self._set_entry(widget, "，".join(parts))
+            self._collect_form_into_step()
+            self._log(f"按键序列追加 {_hk_compact(combo)}，当前 {len(parts)} 个")
+        self._start_hotkey_record(key, on_done=done, title="追加一个键",
+                                  current_text="", allow_mouse=True)
 
     def _form_template_picker(self, step: dict):
         # ---- 大预览：模板到底长什么样，一眼看见 ----
@@ -2168,9 +2385,15 @@ class App(ctk.CTk):
                 if high is not None:
                     value = min(high, value)
                 step[key] = value
+            elif spec == "hotkey":
+                step[key] = _hk_from_display(str(raw)) or "e"
+            elif spec == "keylist":
+                parts = [p.strip() for p in str(raw).replace("，", ",").split(",") if p.strip()]
+                parsed = [_hk_from_display(p) for p in parts]
+                step[key] = [p for p in parsed if p] or ["e"]
             elif spec == "text":
                 text = str(raw)
-                if key in ("colors", "scales"):
+                if key in ("colors", "scales", "keys"):
                     parts = [p.strip() for p in text.replace("，", ",").split(",") if p.strip()]
                     if key == "scales":
                         parsed = []
@@ -2180,6 +2403,8 @@ class App(ctk.CTk):
                             except ValueError:
                                 pass
                         step[key] = parsed or [1.0]
+                    elif key == "keys":
+                        step[key] = [p.lower() for p in parts]
                     else:
                         step[key] = parts
                 else:
@@ -2200,6 +2425,17 @@ class App(ctk.CTk):
     # ------------------------------------------------------------------
     # 脚本：运行控制
     # ------------------------------------------------------------------
+    def _script_toggle(self, source: str = ""):
+        """图色脚本快捷启停：按一下开跑，再按一下停。热键和界面按钮都走这里。"""
+        if self.runner and self.runner.is_alive():
+            self._script_stop()
+            self._log("热键停止图色脚本" if source == "hotkey" else "停止图色脚本")
+            return
+        if not self.script.get("steps"):
+            self._log("当前脚本没有步骤，先选一个脚本")
+            return
+        self._script_start(False)
+
     def _script_start(self, single: bool = False):
         if self.runner and self.runner.is_alive():
             self._log("脚本正在运行，先停止")
@@ -2459,12 +2695,16 @@ class App(ctk.CTk):
         entry_kw = dict(height=30, corner_radius=7, border_width=1, fg_color="#0f151d",
                         border_color=LINE, text_color=TEXT, font=f(12))
 
-        key_entry = ctk.CTkEntry(row, width=46, height=30, justify="center", corner_radius=7,
+        key_entry = ctk.CTkEntry(row, width=66, height=30, justify="center", corner_radius=7,
                                  border_width=1, fg_color="#0f151d", border_color=LINE,
                                  text_color=ACCENT,
-                                 font=ctk.CTkFont(family=FONT, size=14, weight="bold"))
-        key_entry.insert(0, str(skill.get("key", "")).upper())
+                                 font=ctk.CTkFont(family=FONT, size=13, weight="bold"))
+        skill_key = str(skill.get("key", "")).strip()
+        key_entry.insert(0, _hk_key_text(skill_key) if skill_key else "点此录制")
+        key_entry._hk_readonly = True
+        key_entry.configure(state="readonly")
         key_entry.grid(row=0, column=0, padx=(4, 4), pady=8, sticky="ew")
+        key_entry.bind("<Button-1>", lambda _e, w=key_entry: self._record_skill_key(w))
 
         name_entry = ctk.CTkEntry(row, justify="left", **entry_kw)
         name_entry.insert(0, str(skill.get("name", "")))
@@ -2622,11 +2862,21 @@ class App(ctk.CTk):
             self._set_entry(entry, _hk_compact(cfg.get("hotkeys", {}).get(key, "")))
         self._sync_chip_text()
 
+    def _record_skill_key(self, widget):
+        """技能键只能绑一个键：录到组合键时只取主键，不让人以为 Ctrl+Z 能用。"""
+        def done(combo):
+            main = combo.split("+")[-1]
+            self._set_entry(widget, _hk_key_text(main))
+            if "+" in combo:
+                self._log(f"技能键只支持单键，已取 {_hk_key_text(main)}")
+        self._start_hotkey_record("skill_key", on_done=done, title="技能键",
+                                  current_text=widget.get(), allow_mouse=False)
+
     def _collect_skills(self) -> list[dict]:
         skills = []
         for item in self.skill_rows:
             key = item["key"].get().strip().lower()
-            if not key:
+            if not key or key in ("点此录制", "未设置"):
                 continue
             try:
                 cooldown = max(0.2, float(item["cooldown"].get().strip() or "8"))
@@ -3060,6 +3310,7 @@ class App(ctk.CTk):
         hotkeys = self.cfg.get("hotkeys", {})
         bindings = [
             ("clicker_toggle", "连点启停"),
+            ("script_toggle", "图色脚本启停"),
             ("macro_record", "宏录制"),
             ("macro_play", "宏回放"),
             ("pause_resume", "挂机暂停/继续"),
@@ -3118,6 +3369,8 @@ class App(ctk.CTk):
         """把队列里的热键事件落到具体动作。keyboard 钩子线程只负责塞队列。"""
         if key == "clicker_toggle":
             self._toggle_clicker("hotkey")
+        elif key == "script_toggle":
+            self._script_toggle("hotkey")
         elif key == "macro_record":
             self._toggle_record_hotkey()
         elif key == "macro_play":

@@ -27,8 +27,10 @@ def test_new_id_max_plus_one(ids, expected):
     ("find_color", {"colors", "tolerance", "mode", "min_ratio", "roi"}),
     ("click", {"target", "x", "y", "button", "hold_ms"}),
     ("key", {"key", "hold_ms", "repeat", "interval_ms"}),
+    ("burst", {"keys", "duration_ms", "interval_ms", "hold_ms"}),
     ("wait", {"mode", "ms", "stable_ms", "timeout_ms", "diff"}),
     ("if", {"cond", "goto"}),
+    ("goto", {"target"}),
 ])
 def test_default_step_has_required_fields(kind, required):
     step = script_module.default_step(kind)
