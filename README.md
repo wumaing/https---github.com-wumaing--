@@ -10,6 +10,14 @@ Windows 桌面小工具：自动开局、连点连摁、键鼠宏录制回放、
 
 ---
 
+## 下载
+
+到 [Releases](https://github.com/wumaing/https---github.com-wumaing--/releases/latest) 下载 `游戏助手.exe`：单文件免安装，不用装 Python。
+
+1. 下载后放进任意文件夹（首次运行会在同目录生成 `config.json`、`logs/`、`macros/`）；
+2. **右键 →「以管理员身份运行」**；
+3. Windows 提示"已保护你的电脑"时点「更多信息 → 仍要运行」（单文件打包未签名，属正常现象）。
+
 ## 功能
 
 | 模块 | 能干什么 |
