@@ -25,3 +25,6 @@ htmlcov/
 Thumbs.db
 desktop.ini
 .DS_Store
+
+# ---- 本地备份 ----
+*.bak

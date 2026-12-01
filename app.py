@@ -276,6 +276,12 @@ class App(ctk.CTk):
         self.script_paths: dict[str, str] = {}
         self.selected_step = -1
         self.step_rows: list[dict] = []
+        # 步骤列表长按拖动排序（v1.6.2）
+        self._drag_after_id = None
+        self._drag_src = -1
+        self._drag_active = False
+        self._drag_start = (0, 0)
+        self._drop_index = 0
         self.form_widgets: dict = {}
         self.form_spec: dict = {}
         self.form_maps: dict = {}
@@ -1874,6 +1880,15 @@ class App(ctk.CTk):
                                height=54, border_width=1, border_color="#1c2634")
             row.pack(fill="x", pady=3, padx=2)
 
+            # 拖动排序的插入指示：行顶 / 行底各留一条 2px 透明线，拖动到附近时点亮。
+            # 用行内预留的线，而不是另外插一个控件——滚动容器里临时插控件位置不可靠。
+            top_line = ctk.CTkFrame(row, height=3, fg_color=CARD, corner_radius=0)
+            top_line.pack(side="top", fill="x")
+            # 底线必须紧跟顶线 pack：放在行尾会被 expand 的摘要吃掉剩余宽度，
+            # 只画出短短一截，看起来像条幽灵线。
+            bottom_line = ctk.CTkFrame(row, height=3, fg_color=CARD, corner_radius=0)
+            bottom_line.pack(side="bottom", fill="x")
+
             stripe = ctk.CTkFrame(row, width=5, height=40, fg_color="transparent", corner_radius=2)
             stripe.pack(side="left", padx=(4, 0))
 
@@ -1916,7 +1931,8 @@ class App(ctk.CTk):
                               command=command).pack(side="right", padx=1)
 
             item = {"frame": row, "summary": summary, "result": result, "num": num,
-                    "badge": badge, "stripe": stripe, "thumb": thumb_widget, "index": index}
+                    "badge": badge, "stripe": stripe, "thumb": thumb_widget, "index": index,
+                    "top_line": top_line, "bottom_line": bottom_line}
             self.step_rows.append(item)
             self._bind_step_row(item, index)
         self._highlight_step(self.selected_step)
@@ -1926,13 +1942,205 @@ class App(ctk.CTk):
         if item.get("thumb") is not None:
             widgets.append(item["thumb"])
         for widget in widgets:
-            widget.bind("<Button-1>", lambda _e, i=index: self._select_step(i))
-            widget.bind("<Enter>", lambda _e, it=item: it["frame"].configure(border_color="#2f4059"))
-            widget.bind("<Leave>", lambda _e, it=item: self._restore_step_color(it))
+            widget.bind("<Button-1>", lambda e, i=index: self._on_step_press(e, i))
+            widget.bind("<B1-Motion>", self._on_step_motion)
+            widget.bind("<ButtonRelease-1>", self._on_step_release)
+            widget.bind("<Enter>", lambda _e, it=item: self._on_step_enter(it))
+            widget.bind("<Leave>", lambda _e, it=item: self._on_step_leave(it))
+
+    # ---- 步骤列表：长按拖动排序（v1.6.2）----
+    # 单击 = 选中并在右侧显示参数；按住 320ms = 进入拖动，出现插入指示线，松手落位。
+    LONG_PRESS_MS = 320
+    DRAG_CANCEL_PX = 8
+
+    def _on_step_press(self, event, index: int):
+        # 先即时选中，单击体验和原来一致；长按不打断选中，只是从这一行开始拖
+        self._select_step(index)
+        self._cancel_drag_timer()
+        self._drag_src = index
+        self._drag_active = False
+        self._drag_start = (event.x_root, event.y_root)
+        self._drag_after_id = self.after(self.LONG_PRESS_MS,
+                                         lambda i=index: self._begin_drag(i))
+
+    def _on_step_motion(self, event):
+        if self._drag_src < 0:
+            return
+        if not self._drag_active:
+            # 没等到长按就动鼠标，按普通点击处理，别让轻微抖动变成拖动
+            dx = abs(event.x_root - self._drag_start[0])
+            dy = abs(event.y_root - self._drag_start[1])
+            if dx > self.DRAG_CANCEL_PX or dy > self.DRAG_CANCEL_PX:
+                self._cancel_drag_timer()
+            return
+        self._update_drop_index(event.y_root)
+
+    def _on_step_release(self, event):
+        if self._drag_active:
+            self._update_drop_index(event.y_root)
+            self._apply_drop()
+        self._cleanup_drag()
+        self._drag_src = -1
+
+    def _on_step_enter(self, item: dict):
+        if self._drag_active:
+            return
+        item["frame"].configure(border_color="#2f4059")
+
+    def _on_step_leave(self, item: dict):
+        if self._drag_active:
+            return
+        self._restore_step_color(item)
+
+    def _begin_drag(self, index: int):
+        self._drag_after_id = None
+        if not (0 <= index < len(self.step_rows)) or index != self._drag_src:
+            return
+        self._drag_active = True
+        self._drop_index = index
+        self._mark_drop_target(index)
+        self._log(f"拖动第 {index + 1} 步：移到目标位置后松手")
+
+    def _mark_drop_target(self, at: int):
+        """点亮插入位置。
+
+        每行内部预留了行顶 / 行底两条 2px 的透明线，这里只改颜色，不插控件也不重排，
+        所以不会受滚动容器布局的影响：插到某行之前就点亮那一行的顶线，插到末尾就
+        点亮最后一行的底线。同时把被拖的行压暗描边，和普通选中区分开。
+        """
+        rows = self.step_rows
+        if not rows:
+            return
+        for i, item in enumerate(rows):
+            # 熄灭用行底色（实色）而不是 transparent：CTkFrame 设成 transparent 时
+            # 不再重绘底色，之前画的青色会残留在画布上，出现"幽灵线"。
+            item["top_line"].configure(fg_color=CARD)
+            item["bottom_line"].configure(fg_color=CARD)
+            if i == self._drag_src:
+                # 被拖的行压暗描边即可，亮青色只留给插入线，否则两种标记会看混
+                item["frame"].configure(fg_color="#0f1620", border_width=1, border_color="#5a7186")
+            elif i == self.selected_step:
+                item["frame"].configure(fg_color=CARD, border_width=1, border_color="#2a5a4f")
+            else:
+                item["frame"].configure(fg_color=CARD, border_width=1, border_color="#1c2634")
+        if at >= len(rows):
+            rows[-1]["bottom_line"].configure(fg_color=ACCENT)
+        else:
+            rows[max(0, at)]["top_line"].configure(fg_color=ACCENT)
+
+    def _clear_drop_mark(self):
+        for item in getattr(self, "step_rows", []):
+            for key in ("top_line", "bottom_line"):
+                line = item.get(key)
+                if line is not None:
+                    try:
+                        line.configure(fg_color=CARD)
+                    except Exception:
+                        pass
+            item["frame"].configure(fg_color=CARD)
+
+    def _update_drop_index(self, pointer_y: int):
+        if not self._drag_active or not self.step_rows:
+            return
+        at = len(self.step_rows)
+        for i, item in enumerate(self.step_rows):
+            frame = item["frame"]
+            if pointer_y < frame.winfo_rooty() + frame.winfo_height() / 2:
+                at = i
+                break
+        at = max(0, min(at, len(self.step_rows)))
+        if at != self._drop_index:
+            self._drop_index = at
+            self._mark_drop_target(at)
+
+    @staticmethod
+    def _drop_target(src: int, at: int, n: int) -> int:
+        """把"插到第 at 行之前"换算成移除源行后的插入下标。
+
+        at 是 0..n 的插入位置；源行被拿走之后，它后面的行都往前挪一格，
+        所以 at 在源行之后时要减一。返回 0..n-1 的最终下标。
+        """
+        target = at - 1 if at > src else at
+        return max(0, min(target, n - 1))
+
+    def _apply_drop(self):
+        src = self._drag_src
+        at = self._drop_index
+        steps = self.script.get("steps", [])
+        if not (0 <= src < len(steps)):
+            return
+        target = self._drop_target(src, at, len(steps))
+        if target == src:
+            return
+        self._collect_form_into_step()
+        before = list(steps)
+        moved = steps.pop(src)
+        steps.insert(target, moved)
+        fixed = self._remap_jump_targets(before, steps)
+        self.selected_step = target
+        self._refresh_step_list()
+        self._render_step_form()
+        msg = f"已把第 {src + 1} 步拖到第 {target + 1} 位"
+        if fixed:
+            msg += f"，同步更新 {fixed} 处跳转目标"
+        self._log(msg)
+
+    def _cleanup_drag(self):
+        self._cancel_drag_timer()
+        self._clear_drop_mark()
+        self._drag_active = False
+        for item in getattr(self, "step_rows", []):
+            item["frame"].configure(border_width=1)
+        self._highlight_step(self.selected_step)
+
+    def _cancel_drag_timer(self):
+        if self._drag_after_id is not None:
+            try:
+                self.after_cancel(self._drag_after_id)
+            except Exception:
+                pass
+            self._drag_after_id = None
+
+    def _remap_jump_targets(self, before: list, after: list) -> int:
+        """步骤顺序/数量变了之后，把 if 的 goto 和 goto 的 target 换算成新序号。
+
+        这两个字段存的是 1-based 步序号。重排或删除后不换算的话，跳转会落到别的
+        步骤上，脚本逻辑就断了；换算之后仍然指向原来那一步，行为不变。
+        目标步骤被删掉时退到它原来的位置（离它最近的那一步），不至于跳到不存在的地方。
+        """
+        n = len(before)
+        if n == 0 or not after:
+            return 0
+        pos = {id(step): i for i, step in enumerate(after)}
+        order: list[int | None] = []
+        for i, step in enumerate(before):
+            at = pos.get(id(step))
+            order.append(at if at is not None else None)
+        last = len(after) - 1
+        fixed = 0
+        for step in after:
+            kind = step.get("type")
+            key = "goto" if kind == "if" else ("target" if kind == "goto" else None)
+            if not key:
+                continue
+            try:
+                old = int(step.get(key, 0))
+            except (TypeError, ValueError):
+                continue
+            if not 1 <= old <= n:
+                continue
+            new_at = order[old - 1]
+            if new_at is None:
+                new_at = min(old - 1, last)
+            new = new_at + 1
+            if new != old:
+                step[key] = new
+                fixed += 1
+        return fixed
 
     def _restore_step_color(self, item: dict):
         selected = item["index"] == self.selected_step
-        item["frame"].configure(fg_color=CARD,
+        item["frame"].configure(fg_color=CARD, border_width=1,
                                 border_color="#2a5a4f" if selected else "#1c2634")
 
     def _highlight_step(self, index: int):
@@ -1955,21 +2163,34 @@ class App(ctk.CTk):
     def _move_step(self, index: int, delta: int):
         steps = self.script.get("steps", [])
         target = index + delta
-        if 0 <= index < len(steps) and 0 <= target < len(steps):
-            steps[index], steps[target] = steps[target], steps[index]
-            self.selected_step = target
-            self._refresh_step_list()
-            self._render_step_form()
+        if not (0 <= index < len(steps) and 0 <= target < len(steps)):
+            return
+        self._collect_form_into_step()
+        before = list(steps)
+        steps[index], steps[target] = steps[target], steps[index]
+        fixed = self._remap_jump_targets(before, steps)
+        self.selected_step = target
+        self._refresh_step_list()
+        self._render_step_form()
+        if fixed:
+            self._log(f"已同步更新 {fixed} 处跳转目标，逻辑仍指向原来那一步")
 
     def _delete_step(self, index: int):
         steps = self.script.get("steps", [])
-        if 0 <= index < len(steps):
-            steps.pop(index)
-            if self.selected_step >= len(steps):
-                self.selected_step = len(steps) - 1
-            self._refresh_step_list()
-            self._render_step_form()
-            self._log(f"已删除第 {index + 1} 步")
+        if not (0 <= index < len(steps)):
+            return
+        self._collect_form_into_step()
+        before = list(steps)
+        steps.pop(index)
+        fixed = self._remap_jump_targets(before, steps)
+        if self.selected_step >= len(steps):
+            self.selected_step = len(steps) - 1
+        self._refresh_step_list()
+        self._render_step_form()
+        msg = f"已删除第 {index + 1} 步"
+        if fixed:
+            msg += f"，同步更新 {fixed} 处跳转目标"
+        self._log(msg)
 
     def _add_step(self):
         label = self.step_type_menu.get()
