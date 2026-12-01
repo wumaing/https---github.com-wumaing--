@@ -18,7 +18,7 @@ Windows 桌面小工具：自动开局、连点连摁、键鼠宏录制回放、
 | 图色脚本 | 找图 / 找色 / 点击 / 按键 / 等待 / 条件跳转 / 无条件跳转 / 多分支，列表式编辑 + 画面可视化框选 |
 | 设置 | 输入、录制、运行、快捷键，全部可视化 |
 
-## 亮点（v1.6.4）
+## 亮点（v1.6.5）
 
 - **所有按键输入都能录制**：脚本里的按键步骤、按键序列、挂机的技能键，点一下框、按一下物理键就填好，不用记键名，组合键也认；
 - **图色脚本 F8 一键启停**：游戏里直接按 `F8` 起停当前脚本，不用切回窗口；
@@ -26,7 +26,7 @@ Windows 桌面小工具：自动开局、连点连摁、键鼠宏录制回放、
 - **画面上取点框区域**：图色脚本页有一块实时画面，识别区域直接在图上拖框，已有的框还能拖着微调；
 - **坐标归一化**：宏按等比缩放 + 居中留边换算，模板按客户区尺寸自动换匹配尺度，换分辨率不再越点越偏；
 - **不会卡键**：停止 / 急停 / 切前台失败都会自动松开所有鼠标键盘，F12 随时急停；
-- **（v1.6.4）拖动排序更跟手**：按住任意步骤行移动 4px 就开始拖，半透明浮层跟手、原位留空、青色插入线实时跟随，靠边自动滚动，拖出列表可取消；
+- **（v1.6.5）拖动只提示落点**：按住任意步骤行移动 4px 就开始拖，但拖动过程中列表一动不动——没有跟手浮层、不留空位、不重排，只有一条 3px 青色插入线在行间缝隙里跳，松开才真正插入；靠边自动滚动，拖出列表可取消；
 - **（v1.6.3）点击能调点了**：命中框里想点哪一点，用锚点 + 百分比/像素偏移，默认仍是框中心，老脚本不用改；
 - **（v1.6.3）多分支步骤**：一次探测多个候选（结算 / 胜利 / 跳过），谁先命中就跳谁，全没中走 else；
 - **（v1.6.3）失败留现场**：步骤失败自动存截图 + 当时的分数／阈值／ROI 到 `logs/fail/`，界面一键打开；
@@ -53,8 +53,9 @@ python app.py
 ## 打包
 
 ```bat
+:: 注意 --manifest 必须写绝对路径：--specpath build 会让相对路径变成 build\build\app.manifest
 python -m PyInstaller --noconfirm --onefile --noconsole --name "游戏助手" ^
-  --manifest "build\app.manifest" --collect-all customtkinter ^
+  --manifest "%CD%\build\app.manifest" --collect-all customtkinter ^
   --distpath . --workpath build --specpath build app.py
 ```
 
@@ -67,10 +68,10 @@ pip install -r requirements-dev.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
 python -m pytest tests/ -q
 ```
 
-覆盖率（`vision` / `config` 是硬门禁，低于 80% 直接失败）：
+覆盖率（与 CI 一致：全模块 + 分支，低于 50% 直接失败；Tk 界面文件已在 `.coveragerc` 里 omit）：
 
 ```bat
-python -m pytest tests/ --cov=modules.vision --cov=modules.config --cov-branch --cov-fail-under=80
+python -m pytest tests/ --cov=modules --cov-branch --cov-fail-under=50
 ```
 
 几条写测试时踩过的坑，改测试前先看一眼：
@@ -82,10 +83,12 @@ python -m pytest tests/ --cov=modules.vision --cov=modules.config --cov-branch -
 
 ## 文档
 
-完整索引见 [docs/README.md](docs/README.md)，常用的几份：
+完整索引见 [docs/README.md](docs/README.md)，**先读 [docs/当前状态.md](docs/当前状态.md)**（现行为、常量、命令、坑的唯一事实源）。常用的几份：
 
+- [docs/当前状态.md](docs/当前状态.md) —— 动手前必读：模块地图、9 种步骤、关键常量、测试/打包命令、已知坑
 - [使用说明.md](docs/使用说明.md) —— 完整使用手册（含每个版本的变化）
 - 版本记录（`docs/releases/`）
+  - [v1.6.5_改造说明.md](docs/releases/v1.6.5_改造说明.md) —— 拖动只提示落点（删浮层/空位/行内双线）
   - [v1.6.4_改造说明.md](docs/releases/v1.6.4_改造说明.md) —— 查看保存路径 / 跳转越界告警 / 拖动排序重做
   - [v1.6.3_改造说明.md](docs/releases/v1.6.3_改造说明.md) —— 点击偏移 / 多分支 / 失败截图
   - [v1.6.2_改造说明.md](docs/releases/v1.6.2_改造说明.md) —— 步骤拖动排序初版、插入线的坑
