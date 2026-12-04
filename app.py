@@ -90,22 +90,51 @@ def f(size: int = 13, weight: str = "normal") -> ctk.CTkFont:
 _THUMB_CACHE: dict = {}
 _THUMB_MAX = 80
 
+# 读取结果的三态哨兵：让调用方能区分「没这图」和「图坏了」，各自给不同的占位提示
+THUMB_OK = "ok"
+THUMB_MISSING = "missing"
+THUMB_CORRUPT = "corrupt"
+
+
+def _thumb_status(path: str):
+    """返回 (状态, 说明文字)。
+
+    状态：THUMB_OK / THUMB_MISSING / THUMB_CORRUPT。区分三种情况的唯一目的
+    是让界面给出更准的占位提示（「图片不存在」vs「图片损坏」），不报错中断。
+    """
+    if not path:
+        return THUMB_MISSING, "图片不存在"
+    if not os.path.exists(path):
+        return THUMB_MISSING, "图片不存在"
+    try:
+        with Image.open(path) as im:
+            im.load()
+        return THUMB_OK, ""
+    except Exception:
+        return THUMB_CORRUPT, "图片损坏"
+
 
 def _thumb_image(path: str, w: int, h: int):
     """把本地图片缩到 w×h 以内，返回 CTkImage；读不到返回 None。
 
     缓存同时负责“持有引用”：CTkImage 一旦被垃圾回收，界面上就会变空白，
     所以缩略图必须由模块级字典拴住。
+
+    key 里带 mtime：同名模板被覆盖后 mtime 变化，缓存自动失效；损坏图也记一份
+    负缓存（值 None 但 key 存在），避免每次界面刷新都重新解码同一张坏图。
     """
     try:
         if not path or not os.path.exists(path):
             return None
         mtime = os.stat(path).st_mtime_ns
         key = (os.path.abspath(path), mtime, w, h)
-        cached = _THUMB_CACHE.get(key)
-        if cached is not None:
-            return cached
-        image = Image.open(path).convert("RGBA")
+        if key in _THUMB_CACHE:
+            return _THUMB_CACHE[key]
+        try:
+            image = Image.open(path).convert("RGBA")
+        except Exception:
+            _THUMB_CACHE[key] = None      # 坏图负缓存：下次直接返回 None，不再反复解码
+            return None
         resample = getattr(Image, "Resampling", Image).LANCZOS
         image.thumbnail((w, h), resample)
         ctk_image = ctk.CTkImage(light_image=image, dark_image=image,
@@ -126,6 +155,228 @@ def _abs_template(path: str) -> str:
         return cfg_module.resolve_path(path)
     except ValueError:
         return ""
+
+
+class ThumbOptionMenu(ctk.CTkButton):
+    """带缩略图 + 悬停大图预览的下拉选择器。
+
+    CTkOptionMenu 只能显示纯文字，塞不进缩略图，所以自建一个：
+    一个按钮 + 点击弹 overrideredirect 的 Toplevel 下拉，选项左边带缩略图、
+    悬停弹大图预览，点选项回调。`path=None` 的项是纯文字（如「未选模板」）。
+
+    参数：
+        items    list[dict]，每项 {"label", "path", "image"?}
+        command  回调 fn(label, item)
+        current  初始选中 label（None 用 placeholder）
+    """
+
+    _PREVIEW_W = 300
+    _PREVIEW_H = 200
+    _THUMB_W = 44
+    _THUMB_H = 26
+
+    def __init__(self, parent, items, command=None, width=180, height=28,
+                 current=None, placeholder="未选模板", **kwargs):
+        self._items = list(items or [])
+        self._command = command
+        self._current = current
+        self._placeholder = placeholder
+        self._menu = None
+        self._preview = None
+        self._preview_timer = None
+
+        super().__init__(parent, text=self._current or placeholder, width=width,
+                         height=height, corner_radius=6, font=f(11),
+                         fg_color="#101720", hover_color="#182231", text_color=TEXT,
+                         border_width=1, border_color=LINE, command=self._toggle, **kwargs)
+
+    def get(self):
+        return self._current
+
+    def set(self, value):
+        self._current = value
+        self.configure(text=value or self._placeholder)
+
+    def set_command(self, command):
+        """设置选中回调。注意：本组件是 CTkButton，原生 command 已被 _toggle 占用，
+        选中回调必须走这里，不能用 configure(command=...)。"""
+        self._command = command
+
+    # ---- 下拉开合 ----
+    def _toggle(self):
+        if self._menu is not None and self._menu.winfo_exists():
+            self._close()
+        else:
+            self._open()
+
+    def _open(self):
+        if self._menu is not None and self._menu.winfo_exists():
+            return
+        menu = Toplevel(self)
+        menu.overrideredirect(True)
+        menu.attributes("-topmost", True)
+        menu.configure(bg=PANEL2)
+
+        self.update_idletasks()
+        x = self.winfo_rootx()
+        y = self.winfo_rooty() + self.winfo_height() + 2
+        width = max(self.winfo_width(), 220)
+
+        body = ctk.CTkFrame(menu, fg_color=PANEL2, corner_radius=8,
+                            border_width=1, border_color=LINE)
+        body.pack(fill="both", expand=True)
+
+        rows = ctk.CTkScrollableFrame(body, fg_color="transparent")
+        rows.pack(fill="both", expand=True, padx=4, pady=4)
+        for item in self._items:
+            self._build_item_row(rows, item)
+
+        menu.update_idletasks()
+        h = min(rows.winfo_reqheight() + 16, 320)
+        menu.geometry(f"{width}x{h}+{x}+{y}")
+
+        menu.bind("<Escape>", lambda _e: self._close())
+        self._root = self.winfo_toplevel()
+        self._menu = menu
+        self._bind_id = None
+        menu.focus_set()
+        # 关键：延迟绑定全局点击。若此刻立刻 bind_all，打开本下拉的那一下
+        # <Button-1> 会冒泡到这里被当成「点外部」，弹窗刚开就被关掉。
+        self.after(50, self._bind_global_click)
+
+    def _bind_global_click(self):
+        if self._menu is not None and self._menu.winfo_exists():
+            self._bind_id = self._root.bind_all("<Button-1>", self._on_global_click, add="+")
+
+    def _build_item_row(self, parent, item):
+        label = item.get("label", "")
+        path = item.get("path")
+        image = item.get("image")
+        selected = (label == self._current)
+
+        row = ctk.CTkFrame(parent, fg_color="#17352e" if selected else "transparent",
+                           corner_radius=6)
+        row.pack(fill="x", pady=1)
+
+        if path is None:
+            txt = ctk.CTkLabel(row, text=label, font=f(11),
+                               text_color=TEXT if selected else MUTED, anchor="w")
+            txt.pack(side="left", fill="x", expand=True, padx=10, pady=6)
+            for w in (row, txt):
+                w.bind("<Button-1>", lambda _e, it=item: self._pick(it))
+            return
+
+        if image is None:
+            image = _thumb_image(path, self._THUMB_W, self._THUMB_H)
+        if image is not None:
+            pic = ctk.CTkLabel(row, text="", image=image, width=self._THUMB_W,
+                               height=self._THUMB_H)
+            pic.image = image
+        else:
+            pic = ctk.CTkLabel(row, text="缺", width=self._THUMB_W, height=self._THUMB_H,
+                               font=f(9), text_color=DIM)
+        pic.pack(side="left", padx=(8, 6), pady=4)
+
+        txt = ctk.CTkLabel(row, text=label, font=f(11),
+                           text_color=TEXT if selected else MUTED, anchor="w")
+        txt.pack(side="left", fill="x", expand=True)
+
+        for w in (row, pic, txt):
+            w.bind("<Button-1>", lambda _e, it=item: self._pick(it))
+            w.bind("<Enter>", lambda _e, p=path, it=item: self._schedule_preview(it, p))
+            w.bind("<Leave>", lambda _e: self._cancel_preview())
+
+    def _pick(self, item):
+        self._current = item.get("label", "")
+        self.configure(text=self._current or self._placeholder)
+        self._close()
+        if self._command:
+            self._command(self._current, item)
+
+    def _close(self):
+        self._cancel_preview()
+        if self._menu is not None and self._menu.winfo_exists():
+            self._menu.destroy()
+        self._menu = None
+        # 精确解绑，别用 unbind_all 误伤其它组件/其它下拉的 bind_all
+        bind_id = getattr(self, "_bind_id", None)
+        if bind_id is not None:
+            try:
+                self._root.unbind("<Button-1>", bind_id)
+            except Exception:
+                pass
+            self._bind_id = None
+
+    def _on_global_click(self, event):
+        if self._menu is not None and self._menu.winfo_exists():
+            x, y = event.x_root, event.y_root
+            if not self._point_in(x, y, self._menu):
+                self._close()
+
+    @staticmethod
+    def _point_in(x, y, win):
+        return (win.winfo_rootx() <= x <= win.winfo_rootx() + win.winfo_width()
+                and win.winfo_rooty() <= y <= win.winfo_rooty() + win.winfo_height())
+
+    # ---- 悬停大图预览 ----
+    def _schedule_preview(self, item, path):
+        if not path:
+            return
+        self._cancel_preview()
+        self._preview_timer = self.after(250, lambda: self._show_preview(item, path))
+
+    def _cancel_preview(self):
+        if self._preview_timer is not None:
+            try:
+                self.after_cancel(self._preview_timer)
+            except Exception:
+                pass
+            self._preview_timer = None
+        if self._preview is not None and self._preview.winfo_exists():
+            self._preview.destroy()
+        self._preview = None
+
+    def _show_preview(self, item, path):
+        self._preview_timer = None
+        status, hint = _thumb_status(path)
+        image = _thumb_image(path, self._PREVIEW_W, self._PREVIEW_H) if status == THUMB_OK else None
+
+        prev = Toplevel(self)
+        prev.overrideredirect(True)
+        prev.attributes("-topmost", True)
+        box = ctk.CTkFrame(prev, fg_color="#0a0f16", corner_radius=8,
+                           border_width=1, border_color=ACCENT)
+        box.pack(fill="both", expand=True)
+
+        if image is not None:
+            pic = ctk.CTkLabel(box, text="", image=image)
+            pic.image = image
+            pic.pack(padx=6, pady=(6, 0))
+        else:
+            ctk.CTkLabel(box, text=hint or "图片不存在", font=f(11), text_color=DIM,
+                         width=self._PREVIEW_W, height=self._PREVIEW_H).pack(padx=6, pady=(6, 0))
+
+        meta = ""
+        if status == THUMB_OK:
+            try:
+                with Image.open(path) as im:
+                    meta = f"{im.width}×{im.height}px"
+            except Exception:
+                meta = ""
+        ctk.CTkLabel(box, text=f"{item.get('label', '')}　{meta}".strip(),
+                     font=f(9), text_color=MUTED, anchor="w").pack(fill="x", padx=8, pady=(2, 6))
+
+        prev.update_idletasks()
+        x = prev.winfo_pointerx() + 16
+        y = prev.winfo_pointery() + 16
+        sw, sh = prev.winfo_screenwidth(), prev.winfo_screenheight()
+        rw, rh = prev.winfo_reqwidth(), prev.winfo_reqheight()
+        if x + rw > sw:
+            x = sw - rw - 8
+        if y + rh > sh:
+            y = sh - rh - 8
+        prev.geometry(f"+{x}+{y}")
+        self._preview = prev
 
 
 # ---------------------------------------------------------------------------
@@ -1678,7 +1929,96 @@ class App(ctk.CTk):
         else:
             canvas.set_mode("view")
 
+        # 找图 / 找色：若画布已抓图，跑一次「同款匹配」用于标注，不改判定
+        if kind in ("find_pic", "find_color") and canvas.shot is not None:
+            marks.extend(self._preview_match_marks(step, canvas.shot))
+
         canvas.set_marks(marks)
+
+    def _preview_match_marks(self, step: dict, shot) -> list:
+        """用当前画布截图跑一遍和真实执行一致的匹配，只产出标注 marks，不写任何数据。
+
+        找图：复用 vision.auto_scales + find_best；命中画绿框 + 分数 + 坐标，
+        未命中给橙色「未找到」提示。找色：标取色点 + 实际色值占比，命中/未命中分色。
+        结果仅供展示，脚本判定仍以运行时的 script 引擎为准。
+        """
+        import numpy as np  # 本地导入：仅在标注时用，避免污染顶部 import
+
+        marks: list = []
+        kind = step.get("type")
+        roi = step.get("roi")
+
+        # ROI 裁剪，偏移量用于把「ROI 内坐标」换算回「客户区坐标」
+        area = shot
+        ox = oy = 0
+        if roi and len(roi) == 4:
+            area, ox, oy = vision.crop_region(shot, roi)
+
+        if kind == "find_pic":
+            templates = [t for t in (step.get("templates") or []) if t]
+            if not templates:
+                marks.append({"kind": "text", "xy": (8, 8), "color": WARN,
+                              "label": "未找到：还没选模板"})
+                return marks
+            threshold = float(step.get("threshold", 0.88))
+            scales = tuple(float(s) for s in (step.get("scales") or [1.0]))
+            cur_w = shot.shape[1]
+            best = None
+            for tpl_path in templates:
+                abs_path = _abs_template(tpl_path)
+                if not abs_path:
+                    continue
+                tpl = vision.imread_unicode(abs_path)
+                if tpl is None:
+                    marks.append({"kind": "text", "xy": (8, 8), "color": WARN,
+                                  "label": f"未找到：模板图读不到 {os.path.basename(tpl_path)}"})
+                    return marks
+                tpl_scales = vision.auto_scales(abs_path, cur_w, fallback=scales)
+                found = vision.find_best(area, tpl, threshold=threshold, scales=tpl_scales)
+                if not found:
+                    continue
+                cx, cy, w, h, score, _s = found
+                cand = (cx + ox, cy + oy, w, h, score, tpl_path)
+                if best is None or cand[4] > best[4]:
+                    best = cand
+
+            if best is None:
+                marks.append({"kind": "text", "xy": (8, 8), "color": WARN,
+                              "label": "未找到：当前画面没匹配到模板"})
+                return marks
+
+            cx, cy, w, h, score, tpl_path = best
+            hit = score >= threshold
+            color = ACCENT if hit else WARN
+            x1, y1 = cx - w // 2, cy - h // 2
+            marks.append({"kind": "roi", "box": [x1, y1, x1 + w, y1 + h],
+                          "color": color,
+                          "label": f"匹配 {score:.2f}{' ✓' if hit else ' 未达阈值'}"})
+            marks.append({"kind": "text", "xy": (x1, y1 + h + 4),
+                          "color": color,
+                          "label": f"({cx}, {cy}) {os.path.basename(tpl_path)}"})
+            return marks
+
+        # find_color
+        colors = [c for c in (step.get("colors") or []) if str(c).strip()]
+        if not colors:
+            marks.append({"kind": "text", "xy": (8, 8), "color": WARN,
+                          "label": "未找到：还没设颜色"})
+            return marks
+        res = vision.find_color(area, colors,
+                                tolerance=int(step.get("tolerance", 12)),
+                                mode=str(step.get("mode", "ratio")),
+                                min_ratio=float(step.get("min_ratio", 0.3)))
+        cx, cy = res["cx"] + ox, res["cy"] + oy
+        hit = bool(res.get("hit"))
+        color = ACCENT if hit else WARN
+        ratio = float(res.get("ratio", 0.0))
+        color_name = str(res.get("color") or (colors[0] if colors else ""))
+        marks.append({"kind": "point", "xy": (cx, cy), "color": color})
+        marks.append({"kind": "text", "xy": (cx + 14, cy - 14), "color": color,
+                      "label": f"{color_name} 占比{ratio * 100:.1f}% "
+                               f"像素{res.get('count', 0)} {'✓命中' if hit else '✗未命中'}"})
+        return marks
 
     def _canvas_point(self, cx: int, cy: int):
         """画布上点了一下：写进当前「点击」步骤的坐标。"""
@@ -2674,6 +3014,10 @@ class App(ctk.CTk):
                                   current_text="", allow_mouse=True)
 
     def _form_template_picker(self, step: dict):
+        folder = os.path.join(cfg_module.BASE_DIR, "templates")
+        files = sorted(n for n in os.listdir(folder) if n.lower().endswith(".png")) \
+            if os.path.isdir(folder) else []
+
         # ---- 大预览：模板到底长什么样，一眼看见 ----
         preview = ctk.CTkFrame(self.step_form, fg_color="#0a0f16", corner_radius=8,
                                border_width=1, border_color=LINE, height=150)
@@ -2683,9 +3027,7 @@ class App(ctk.CTk):
         preview.grid_rowconfigure(0, weight=1)
         preview.grid_columnconfigure(0, weight=1)
 
-        pic_label = ctk.CTkLabel(
-            preview, text="还没选模板图\n点下面的「采集」，框住要让脚本找的东西",
-            font=f(10), text_color=DIM, justify="center")
+        pic_label = ctk.CTkLabel(preview, text="", font=f(10), text_color=DIM, justify="center")
         pic_label.grid(row=0, column=0, sticky="nsew", padx=8, pady=(8, 0))
         meta_label = ctk.CTkLabel(preview, text="", font=f(9), text_color=DIM, anchor="s")
         meta_label.grid(row=1, column=0, sticky="ew", padx=10, pady=(2, 6))
@@ -2693,76 +3035,46 @@ class App(ctk.CTk):
         def refresh_preview():
             tpl = self._form_templates[0] if self._form_templates else ""
             path = _abs_template(tpl)
-            image = _thumb_image(path, 430, 104)
-            if image:
+            if not path:
+                pic_label.configure(image=None, text="还没选模板图\n点下面的「采集」，框住要让脚本找的东西")
+                meta_label.configure(text="")
+                return
+            status, hint = _thumb_status(path)
+            if status == THUMB_OK:
+                image = _thumb_image(path, 430, 104)
                 pic_label.configure(image=image, text="")
                 pic_label.image = image
                 try:
-                    width, height = Image.open(path).size
-                    size_text = f"{width}×{height}px"
+                    with Image.open(path) as im:
+                        size_text = f"{im.width}×{im.height}px"
                 except Exception:
                     size_text = ""
                 meta_label.configure(text=f"{os.path.basename(path)}　{size_text}")
             else:
-                pic_label.configure(image=None,
-                                    text="还没选模板图\n点下面的「采集」，框住要让脚本找的东西")
-                meta_label.configure(text="")
+                # 缺失 / 损坏：明确占位，不报错中断
+                pic_label.configure(image=None, text=hint or "图片不存在")
+                meta_label.configure(text=os.path.basename(path))
 
-        row = self._form_row("模板图")
-        self.template_label = ctk.CTkLabel(row, text="未选择", font=f(11), text_color=MUTED, anchor="w")
-        self.template_label.pack(side="left", fill="x", expand=True)
-
-        def refresh_label():
-            names = [os.path.basename(p) for p in self._form_templates]
-            self.template_label.configure(text="、".join(names) if names else "未选择",
-                                          text_color=(TEXT if names else MUTED))
-            refresh_preview()
-
-        # 模板缩略图条：点「选择」展开，点图直接选中（不弹窗，少一步）
-        strip = ctk.CTkFrame(self.step_form, fg_color="#0a0f16", corner_radius=8,
-                             border_width=1, border_color=LINE)
-        for col in range(4):
-            strip.grid_columnconfigure(col, weight=1)
-
-        folder = os.path.join(cfg_module.BASE_DIR, "templates")
-        files = sorted(n for n in os.listdir(folder) if n.lower().endswith(".png")) \
-            if os.path.isdir(folder) else []
-
-        def toggle_strip(force_close: bool = False):
-            if force_close or strip.winfo_manager():
-                strip.pack_forget()
-            else:
-                strip.pack(fill="x", padx=6, pady=(0, 8), after=row)
-
+        # ---- 模板下拉：带缩略图 + 悬停大图，覆盖 templates 里全部 .png ----
         def pick(name: str):
             rel = os.path.join("templates", name).replace("\\", "/")
             self._form_templates = [rel]
             step["templates"] = list(self._form_templates)
-            refresh_label()
             self._refresh_step_list()
             self._highlight_step(self.selected_step)
-            toggle_strip(force_close=True)
+            refresh_preview()
 
-        for index, name in enumerate(files[:12]):
-            full = os.path.join(folder, name)
-            thumb = _thumb_image(full, 54, 30)
-            cell = ctk.CTkFrame(strip, fg_color=CARD, corner_radius=6,
-                                border_width=1, border_color=LINE)
-            cell.grid(row=index // 4, column=index % 4, padx=4, pady=4, sticky="nsew")
-            pic = ctk.CTkLabel(cell, text="" if thumb else "读不到", image=thumb,
-                               font=f(8), text_color=DIM, width=58, height=32)
-            pic.pack(padx=4, pady=(4, 0))
-            if thumb:
-                pic.image = thumb
-            ctk.CTkLabel(cell, text=name[:12], font=f(8), text_color=MUTED,
-                         anchor="w").pack(fill="x", padx=4, pady=(0, 3))
-            for widget in (cell, pic):
-                widget.bind("<Button-1>", lambda _e, n=name: pick(n))
+        items = [{"label": "未选模板", "path": None}]
+        for name in files:
+            items.append({"label": name, "path": os.path.join(folder, name)})
 
-        if not files:
-            ctk.CTkLabel(strip, text="templates 目录还是空的，点「采集」框一个",
-                         font=f(9), text_color=DIM).grid(row=0, column=0, columnspan=4, pady=10)
-        self._toggle_template_strip = toggle_strip      # 供自检脚本展开缩略图条
+        row = self._form_row("模板图")
+        current = os.path.basename(self._form_templates[0]) if self._form_templates else None
+        menu = ThumbOptionMenu(row, items, command=lambda v, _it: pick(v) if v != "未选模板" else None,
+                               width=220, height=28, current=current,
+                               placeholder="未选模板")
+        menu.pack(side="left", fill="x", expand=True)
+        self.template_menu = menu
 
         def capture():
             name = f"script_{self.selected_step + 1:02d}"
@@ -2773,19 +3085,16 @@ class App(ctk.CTk):
                 rel = os.path.join("templates", os.path.basename(path)).replace("\\", "/")
                 self._form_templates = [rel]
                 step["templates"] = list(self._form_templates)
-                refresh_label()
                 self._refresh_step_list()
                 self._highlight_step(self.selected_step)
+                menu.set(os.path.basename(rel))
+                refresh_preview()
                 self._log(f"模板已保存 {name}.png，自检分数 {score:.3f}")
 
-        ctk.CTkButton(row, text="选择", width=52, height=26, corner_radius=6, font=f(11),
-                      fg_color="#101720", hover_color="#182231", text_color=MUTED,
-                      border_width=1, border_color=LINE,
-                      command=lambda: toggle_strip()).pack(side="right", padx=(4, 0))
         ctk.CTkButton(row, text="采集", width=52, height=26, corner_radius=6, font=f(11),
                       fg_color="#17222f", hover_color="#1e2c3d", text_color="#6fa4ff",
                       border_width=1, border_color="#2e4a6b", command=capture).pack(side="right")
-        refresh_label()
+        refresh_preview()
 
     # ---- 多分支：一行一个「找哪张图 → 跳到第几步」----
     def _form_branch_cases(self, step: dict):
@@ -2797,7 +3106,11 @@ class App(ctk.CTk):
         folder = os.path.join(cfg_module.BASE_DIR, "templates")
         names = (sorted(n for n in os.listdir(folder) if n.lower().endswith(".png"))
                  if os.path.isdir(folder) else [])
-        values = ["未选模板"] + names
+
+        # 带缩略图 + 悬停大图的下拉选项；「未选模板」是纯文字项
+        items = [{"label": "未选模板", "path": None}]
+        for name in names:
+            items.append({"label": name, "path": os.path.join(folder, name)})
 
         self._form_row("分支")
         box = ctk.CTkFrame(self.step_form, fg_color="transparent")
@@ -2808,14 +3121,12 @@ class App(ctk.CTk):
             row.pack(fill="x", pady=3)
             tpls = [t for t in (case.get("templates") or []) if t]
             current = os.path.basename(tpls[0]) if tpls else "未选模板"
-            menu = ctk.CTkOptionMenu(row, values=values, width=150, height=26,
-                                     corner_radius=6, font=f(11), fg_color="#101720",
-                                     button_color="#101720", button_hover_color="#182231",
-                                     dropdown_fg_color=PANEL2, text_color=TEXT,
-                                     dropdown_font=f(11))
+            menu = ThumbOptionMenu(row, items, width=150, height=26,
+                                   current=(current if current in names else "未选模板"),
+                                   placeholder="未选模板")
             menu.pack(side="left", padx=(6, 4), pady=4)
-            menu.set(current if current in values else "未选模板")
-            menu.configure(command=lambda _v: self._collect_form_into_step(light=True))
+            # 选中即写回模型（get() 返回 label，_collect_branch_cases 直接消费）
+            menu.set_command(lambda _v, _it: self._collect_form_into_step(light=True))
 
             entry = self._entry(row, str(int(case.get("goto", 1) or 1)), 46)
             entry.pack(side="left")
