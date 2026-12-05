@@ -1,7 +1,7 @@
 {
   "version": 1,
   "name": "漫威争锋_血猎循环刷",
-  "window": "",
+  "window": "Marvel Rivals",
   "loop": {
     "mode": "infinite",
     "count": 1,
@@ -26,7 +26,8 @@
       ],
       "timeout_ms": 400,
       "on_fail": "skip",
-      "retry": 1
+      "retry": 1,
+      "snapshot": "auto"
     },
     {
       "id": 2,
@@ -46,15 +47,25 @@
       "hold_ms": 80,
       "settle_ms": 120,
       "on_fail": "skip",
-      "retry": 2
+      "retry": 2,
+      "anchor_x": 0.5,
+      "anchor_y": 0.5,
+      "dx_pct": 0,
+      "dy_pct": 0,
+      "dx_px": 0,
+      "dy_px": 0,
+      "snapshot": "auto",
+      "roi": null
     },
     {
       "id": 4,
       "type": "wait",
       "mode": "fixed",
-      "ms": 9000,
+      "ms": 50000,
       "on_fail": "skip",
-      "retry": 1
+      "retry": 1,
+      "snapshot": "auto",
+      "roi": null
     },
     {
       "id": 5,
@@ -81,13 +92,14 @@
       ],
       "timeout_ms": 400,
       "on_fail": "skip",
-      "retry": 1
+      "retry": 1,
+      "snapshot": "auto"
     },
     {
       "id": 7,
       "type": "if",
       "cond": "not_found",
-      "goto": 11,
+      "goto": 10,
       "on_fail": "skip",
       "retry": 1
     },
@@ -106,13 +118,6 @@
       "type": "wait",
       "mode": "fixed",
       "ms": 2000,
-      "on_fail": "skip",
-      "retry": 1
-    },
-    {
-      "id": 10,
-      "type": "goto",
-      "target": 1,
       "on_fail": "skip",
       "retry": 1
     },
@@ -140,7 +145,7 @@
       "id": 12,
       "type": "if",
       "cond": "not_found",
-      "goto": 16,
+      "goto": 14,
       "on_fail": "skip",
       "retry": 1
     },
@@ -160,16 +165,11 @@
       "id": 14,
       "type": "wait",
       "mode": "fixed",
-      "ms": 10000,
+      "ms": 50000,
       "on_fail": "skip",
-      "retry": 1
-    },
-    {
-      "id": 15,
-      "type": "goto",
-      "target": 1,
-      "on_fail": "skip",
-      "retry": 1
+      "retry": 1,
+      "snapshot": "auto",
+      "roi": null
     },
     {
       "id": 16,
@@ -203,16 +203,45 @@
       "id": 19,
       "type": "wait",
       "mode": "fixed",
-      "ms": 10000,
+      "ms": 5000,
       "on_fail": "skip",
-      "retry": 1
+      "retry": 1,
+      "snapshot": "auto",
+      "roi": null
+    },
+    {
+      "id": 23,
+      "type": "key",
+      "on_fail": "skip",
+      "retry": 2,
+      "key": "x",
+      "hold_ms": 60,
+      "repeat": 1,
+      "interval_ms": 80,
+      "snapshot": "auto",
+      "roi": null
+    },
+    {
+      "id": 22,
+      "type": "wait",
+      "on_fail": "skip",
+      "retry": 2,
+      "mode": "fixed",
+      "ms": 5000,
+      "stable_ms": 300,
+      "timeout_ms": 15000,
+      "diff": 8,
+      "snapshot": "auto",
+      "roi": null
     },
     {
       "id": 20,
       "type": "goto",
       "target": 1,
       "on_fail": "skip",
-      "retry": 1
+      "retry": 1,
+      "snapshot": "auto",
+      "roi": null
     }
   ]
 }
